@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 1 / Task 1.4 (`feat/phase1-core-cli-e2e`)**:
+  - Implemented `core_cpp/src/main.cpp` standalone worker binary (`/usr/local/bin/core3d_worker`) via TDD (Red -> Green):
+    - Supports `--mode validate`, `--mode tripass`, `--config <json>`, and `--help`.
+    - Streams structured JSON-lines progress to `stdout` and supports safe `SIGTERM`/`SIGINT` cancellation.
+  - Added Python E2E smoke test (`core_cpp/tests/run_e2e_smoke.py`) generating synthetic multi-view images and verifying both `--mode validate` (pHash + ORB + missing views) and `--mode tripass` (`512x512` intermediate PNGs).
+  - Verified 13/13 GoogleTest unit tests + all E2E smoke tests passing inside CPU-only Docker container.
 - **Phase 1 / Task 1.3 (`feat/phase1-core-tripass`)**:
   - Implemented `core_cpp/src/tri_pass_grid.hpp` & `tri_pass_grid.cpp` via TDD (Red -> Green):
     - OpenMP parallel 3-pass pipeline on CPU-capped `512x512` normalized grid.
