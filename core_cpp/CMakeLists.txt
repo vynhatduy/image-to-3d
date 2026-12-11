@@ -30,6 +30,7 @@ add_library(core3d_lib STATIC
     src/tri_pass_grid.cpp
     src/bg_remover.cpp
     src/depth_estimator.cpp
+    src/visual_hull.cpp
 )
 
 target_include_directories(core3d_lib PUBLIC
@@ -70,6 +71,7 @@ if(BUILD_TESTING)
         tests/test_validator.cpp
         tests/test_tripass.cpp
         tests/test_onnx_modules.cpp
+        tests/test_visual_hull.cpp
     )
 
     target_link_libraries(core3d_tests PRIVATE
