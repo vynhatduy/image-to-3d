@@ -67,6 +67,71 @@ TEST(BgRemoverTest, RemovesPlainBackgroundAndCentersBoundingBox) {
     EXPECT_EQ(res.alpha_mask.at<uchar>(506, 506), 0);
 }
 
+TEST(BgRemoverTest, LargestConnectedComponentRemovesTextLabelsAndWatermarks) {
+    // Plain light background with a central object + bold black text label at bottom + corner watermark
+    cv::Mat input = make_object_on_plain_bg(512, 512, cv::Point(256, 210), 95, cv::Scalar(160, 200, 175));
+    cv::putText(input, "Front (0 deg)", cv::Point(130, 475), cv::FONT_HERSHEY_SIMPLEX, 1.1, cv::Scalar(10, 10, 10), 3);
+    // Corner watermark blob
+    cv::circle(input, cv::Point(470, 470), 12, cv::Scalar(60, 60, 60), cv::FILLED);
+
+    core3d::BgRemoveConfig cfg;
+    cfg.model_path = "/nonexistent/u2netp.onnx";
+    cfg.output_size = 512;
+    cfg.allow_fallback = true;
+
+    auto res = core3d::remove_background_and_align(input, cfg);
+    ASSERT_TRUE(res.success);
+
+    // Original bbox must tightly wrap ONLY the circular object (~y in [115..305]), NOT the text at y=475
+    EXPECT_LT(res.original_bbox.y + res.original_bbox.height, 360);
+    EXPECT_GT(res.original_bbox.height, 140);
+
+    // Aligned foreground must be tightly centered at (256, 256)
+    std::vector<cv::Point> pts;
+    cv::findNonZero(res.alpha_mask, pts);
+    ASSERT_FALSE(pts.empty());
+    cv::Rect aligned_bb = cv::boundingRect(pts);
+    const float cx = aligned_bb.x + 0.5f * aligned_bb.width;
+    const float cy = aligned_bb.y + 0.5f * aligned_bb.height;
+    EXPECT_NEAR(cx, 256.0f, 3.0f);
+    EXPECT_NEAR(cy, 256.0f, 3.0f);
+    // Object is circular -> aspect ratio ~ 1.0 (would be distorted if text was kept)
+    EXPECT_NEAR(static_cast<float>(aligned_bb.width) / static_cast<float>(aligned_bb.height), 1.0f, 0.08f);
+}
+
+TEST(BgRemoverTest, AlignMultiviewProportionsSynchronizesHorizontalYHeight) {
+    // Front view: wide rectangle (240x160); Right view: narrow tall rectangle (120x200)
+    cv::Mat front_img(400, 400, CV_8UC3, cv::Scalar(240, 240, 240));
+    cv::rectangle(front_img, cv::Rect(80, 120, 240, 160), cv::Scalar(80, 160, 120), cv::FILLED);
+
+    cv::Mat right_img(400, 400, CV_8UC3, cv::Scalar(240, 240, 240));
+    cv::rectangle(right_img, cv::Rect(140, 100, 120, 200), cv::Scalar(80, 160, 120), cv::FILLED);
+
+    core3d::BgRemoveConfig cfg;
+    cfg.output_size = 512;
+    auto r_front = core3d::remove_background_and_align(front_img, cfg);
+    auto r_right = core3d::remove_background_and_align(right_img, cfg);
+    ASSERT_TRUE(r_front.success && r_right.success);
+
+    std::vector<std::string> names = {"front", "right"};
+    std::vector<cv::Mat> bgrs = {r_front.aligned_bgr, r_right.aligned_bgr};
+    std::vector<cv::Mat> masks = {r_front.alpha_mask, r_right.alpha_mask};
+
+    core3d::align_multiview_proportions(names, bgrs, masks, cfg.bbox_padding_ratio);
+
+    std::vector<cv::Point> pts_f, pts_r;
+    cv::findNonZero(masks[0], pts_f);
+    cv::findNonZero(masks[1], pts_r);
+    cv::Rect bb_f = cv::boundingRect(pts_f);
+    cv::Rect bb_r = cv::boundingRect(pts_r);
+
+    // Y-heights must be synchronized across horizontal views within 2px
+    EXPECT_NEAR(bb_f.height, bb_r.height, 2);
+    // Vertical centers must match canvas center (256)
+    EXPECT_NEAR(bb_f.y + 0.5f * bb_f.height, 256.0f, 2.0f);
+    EXPECT_NEAR(bb_r.y + 0.5f * bb_r.height, 256.0f, 2.0f);
+}
+
 TEST(BgRemoverTest, EqualizeBrightnessAlignsForegroundLuminanceAcrossViews) {
     cv::Mat dark_view = make_object_on_plain_bg(256, 256, cv::Point(128, 128), 70, cv::Scalar(40, 50, 60));
     cv::Mat bright_view = make_object_on_plain_bg(256, 256, cv::Point(128, 128), 70, cv::Scalar(160, 170, 180));

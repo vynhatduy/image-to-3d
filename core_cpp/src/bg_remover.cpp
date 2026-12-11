@@ -160,10 +160,21 @@ cv::Mat run_bg_fallback_segmentation(const cv::Mat& input_bgr) {
     if (max_d < 12.0) {
         return cv::Mat::zeros(h, w, CV_8UC1);
     }
-    dist_map.convertTo(dist_u8, CV_8UC1, 255.0 / std::max(1.0, max_d));
+    // Clamp distance dynamic range before Otsu so dark text labels ("Front (0°)")
+    // do not skew the histogram and cause pale foreground regions to be thresholded out.
+    const double clip_d = std::min(max_d, 140.0);
+    cv::Mat clamped_dist;
+    cv::min(dist_map, clip_d, clamped_dist);
+    clamped_dist.convertTo(dist_u8, CV_8UC1, 255.0 / std::max(1.0, clip_d));
 
     cv::Mat mask;
-    cv::threshold(dist_u8, mask, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+    double otsu_t = cv::threshold(dist_u8, mask, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+    // Guard against overly aggressive Otsu threshold when strong dark text is present
+    const double min_fg_u8 = (18.0 / std::max(1.0, clip_d)) * 255.0;
+    const double max_fg_u8 = (42.0 / std::max(1.0, clip_d)) * 255.0;
+    if (otsu_t > max_fg_u8) {
+        cv::threshold(dist_u8, mask, std::max(min_fg_u8, max_fg_u8), 255, cv::THRESH_BINARY);
+    }
 
     cv::Mat kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
     cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, kernel);
@@ -171,7 +182,56 @@ cv::Mat run_bg_fallback_segmentation(const cv::Mat& input_bgr) {
     return mask;
 }
 
+bool is_horizontal_turntable_view(const std::string& view_name) {
+    return view_name == "front" || view_name == "front_right" ||
+           view_name == "right" || view_name == "back" ||
+           view_name == "left" || view_name == "front_left";
+}
+
 }  // namespace
+
+cv::Mat filter_largest_connected_component(const cv::Mat& raw_mask, int threshold) {
+    if (raw_mask.empty()) {
+        return cv::Mat();
+    }
+    cv::Mat binary;
+    if (raw_mask.channels() > 1) {
+        cv::cvtColor(raw_mask, binary, cv::COLOR_BGR2GRAY);
+    } else {
+        binary = raw_mask;
+    }
+    cv::Mat bin_u8;
+    cv::threshold(binary, bin_u8, threshold, 255, cv::THRESH_BINARY);
+
+    cv::Mat labels, stats, centroids;
+    const int num_labels = cv::connectedComponentsWithStats(bin_u8, labels, stats, centroids, 8, CV_32S);
+    if (num_labels <= 1) {
+        return cv::Mat::zeros(raw_mask.size(), CV_8UC1);
+    }
+
+    int best_label = 1;
+    int best_area = stats.at<int>(1, cv::CC_STAT_AREA);
+    for (int lbl = 2; lbl < num_labels; ++lbl) {
+        const int area = stats.at<int>(lbl, cv::CC_STAT_AREA);
+        if (area > best_area) {
+            best_area = area;
+            best_label = lbl;
+        }
+    }
+
+    cv::Mat clean_mask = cv::Mat::zeros(raw_mask.size(), CV_8UC1);
+    #pragma omp parallel for schedule(static)
+    for (int y = 0; y < labels.rows; ++y) {
+        const int* l_row = labels.ptr<int>(y);
+        uchar* out_row = clean_mask.ptr<uchar>(y);
+        for (int x = 0; x < labels.cols; ++x) {
+            if (l_row[x] == best_label) {
+                out_row[x] = 255;
+            }
+        }
+    }
+    return clean_mask;
+}
 
 int resolve_omp_threads(int default_threads) {
     const char* env_val = std::getenv("OMP_NUM_THREADS");
@@ -248,6 +308,10 @@ BgRemoveResult remove_background_and_align(
         result.runtime_info.used_fallback = true;
     }
 
+    // Keep ONLY the largest connected foreground component to remove detached text labels
+    // (e.g., "Front (0°)"), corner watermarks, and isolated border specks.
+    raw_mask = filter_largest_connected_component(raw_mask, 127);
+
     // Bounding Box Alignment onto square canvas (output_size x output_size)
     std::vector<cv::Point> fg_pts;
     cv::findNonZero(raw_mask, fg_pts);
@@ -291,6 +355,116 @@ BgRemoveResult remove_background_and_align(
 
     result.success = true;
     return result;
+}
+
+void align_multiview_proportions(
+    const std::vector<std::string>& view_names,
+    std::vector<cv::Mat>& aligned_bgrs,
+    std::vector<cv::Mat>& alpha_masks,
+    float bbox_padding_ratio
+) {
+    const size_t n = std::min({view_names.size(), aligned_bgrs.size(), alpha_masks.size()});
+    if (n == 0) {
+        return;
+    }
+
+    const float pad_ratio = std::clamp(bbox_padding_ratio, 0.0f, 0.4f);
+    std::vector<cv::Rect> bboxes(n);
+    std::vector<bool> valid(n, false);
+
+    double max_horiz_aspect = 0.0;
+    int horiz_count = 0;
+    int canvas_sz = 0;
+
+    for (size_t i = 0; i < n; ++i) {
+        if (aligned_bgrs[i].empty() || alpha_masks[i].empty()) {
+            continue;
+        }
+        canvas_sz = aligned_bgrs[i].cols;
+        alpha_masks[i] = filter_largest_connected_component(alpha_masks[i], 127);
+        std::vector<cv::Point> pts;
+        cv::findNonZero(alpha_masks[i], pts);
+        if (pts.empty()) {
+            continue;
+        }
+        bboxes[i] = cv::boundingRect(pts);
+        if (bboxes[i].width <= 0 || bboxes[i].height <= 0) {
+            continue;
+        }
+        valid[i] = true;
+        if (is_horizontal_turntable_view(view_names[i])) {
+            const double ar = static_cast<double>(bboxes[i].width) / static_cast<double>(bboxes[i].height);
+            max_horiz_aspect = std::max(max_horiz_aspect, ar);
+            ++horiz_count;
+        }
+    }
+
+    if (canvas_sz < 64 || horiz_count == 0) {
+        return;
+    }
+
+    const double target_span = static_cast<double>(canvas_sz) * (1.0 - 2.0 * static_cast<double>(pad_ratio));
+    // Choose a single shared Y-height so every horizontal view fits within target_span both vertically and horizontally
+    const double target_h = std::min(target_span, target_span / std::max(1.0, max_horiz_aspect));
+
+    auto recenter_and_scale = [&](size_t idx, double scale) {
+        const cv::Rect& bb = bboxes[idx];
+        const int out_sz = aligned_bgrs[idx].cols;
+        const int scaled_w = std::clamp(static_cast<int>(std::round(bb.width * scale)), 1, out_sz);
+        const int scaled_h = std::clamp(static_cast<int>(std::round(bb.height * scale)), 1, out_sz);
+
+        cv::Mat crop_bgr = aligned_bgrs[idx](bb).clone();
+        cv::Mat crop_mask = alpha_masks[idx](bb).clone();
+
+        cv::Mat res_bgr, res_mask;
+        const int interp = (scale < 1.0) ? cv::INTER_AREA : cv::INTER_LINEAR;
+        cv::resize(crop_bgr, res_bgr, cv::Size(scaled_w, scaled_h), 0.0, 0.0, interp);
+        cv::resize(crop_mask, res_mask, cv::Size(scaled_w, scaled_h), 0.0, 0.0, cv::INTER_NEAREST);
+
+        cv::Mat out_bgr = cv::Mat::zeros(out_sz, out_sz, CV_8UC3);
+        cv::Mat out_mask = cv::Mat::zeros(out_sz, out_sz, CV_8UC1);
+
+        const int ox = (out_sz - scaled_w) / 2;
+        const int oy = (out_sz - scaled_h) / 2;
+        cv::Rect dst_roi(ox, oy, scaled_w, scaled_h);
+        res_bgr.copyTo(out_bgr(dst_roi), res_mask);
+        res_mask.copyTo(out_mask(dst_roi));
+
+        aligned_bgrs[idx] = std::move(out_bgr);
+        alpha_masks[idx] = std::move(out_mask);
+    };
+
+    double ref_x_span_sum = 0.0;
+    int ref_x_count = 0;
+
+    // 1. Synchronize Y-height across all horizontal turntable views (0, 45, 90, 180, 270, 315)
+    for (size_t i = 0; i < n; ++i) {
+        if (!valid[i] || !is_horizontal_turntable_view(view_names[i])) {
+            continue;
+        }
+        const double s = target_h / static_cast<double>(bboxes[i].height);
+        recenter_and_scale(i, s);
+        if (view_names[i] == "front" || view_names[i] == "back") {
+            ref_x_span_sum += static_cast<double>(bboxes[i].width) * s;
+            ++ref_x_count;
+        }
+    }
+
+    // 2. Synchronize top/bottom X-width to match front/back X-width (same world +X axis)
+    if (ref_x_count > 0) {
+        const double ref_x_w = ref_x_span_sum / static_cast<double>(ref_x_count);
+        for (size_t i = 0; i < n; ++i) {
+            if (!valid[i] || (view_names[i] != "top" && view_names[i] != "bottom")) {
+                continue;
+            }
+            double s = ref_x_w / static_cast<double>(bboxes[i].width);
+            // Prevent vertical overflow if top/bottom view is elongated along Z
+            const double max_s_h = target_span / static_cast<double>(bboxes[i].height);
+            const double max_s_w = target_span / static_cast<double>(bboxes[i].width);
+            s = std::min({s, max_s_h, max_s_w});
+            recenter_and_scale(i, s);
+        }
+    }
 }
 
 void equalize_view_brightness(

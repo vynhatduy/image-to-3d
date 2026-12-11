@@ -19,7 +19,7 @@ class Settings:
 
     omp_num_threads: int = 4
     cpu_grid_size: int = 512
-    default_voxel_resolution: int = 80
+    default_voxel_resolution: int = 112
 
     workspace_dir: Path = Path("/app/workspace")
     models_dir: Path = Path("/app/models")
@@ -48,7 +48,7 @@ class Settings:
             log_level=os.getenv("LOG_LEVEL", "INFO"),
             omp_num_threads=int(os.getenv("OMP_NUM_THREADS", "4")),
             cpu_grid_size=int(os.getenv("CPU_GRID_SIZE", "512")),
-            default_voxel_resolution=int(os.getenv("DEFAULT_VOXEL_RESOLUTION", "80")),
+            default_voxel_resolution=int(os.getenv("DEFAULT_VOXEL_RESOLUTION", "112")),
             workspace_dir=Path(os.getenv("WORKSPACE_DIR", "/app/workspace")),
             models_dir=Path(os.getenv("MODELS_DIR", "/app/models")),
             core3d_worker_bin=Path(os.getenv("CORE3D_WORKER_BIN", "/usr/local/bin/core3d_worker")),

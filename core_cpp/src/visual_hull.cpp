@@ -21,8 +21,15 @@ bool is_cancelled(const std::atomic<bool>* cancel_flag) {
 
 CanonicalCamera make_turntable_camera(const std::string& name, float azimuth_deg) {
     const float rad = azimuth_deg * (kPi / 180.0f);
-    // Camera at +Z for 0 deg, +X for 90 deg, -Z for 180 deg, -X for 270 deg
-    Eigen::Vector3f view(std::sin(rad), 0.0f, std::cos(rad));
+    // Standard 3D turntable convention (object faces +Z, head +Y, viewer's right in front = +X):
+    //   0°   (front):       view = ( 0, 0,  1), right = ( 1, 0,  0)
+    //   45°  (front_right): view = (-s, 0,  c), right = ( c, 0,  s) -> nose (+Z) points right (+u)
+    //   90°  (right):       view = (-1, 0,  0), right = ( 0, 0,  1) -> nose (+Z) points right (+u), tail (-Z) left (-u)
+    //   180° (back):        view = ( 0, 0, -1), right = (-1, 0,  0)
+    //   270° (left):        view = ( 1, 0,  0), right = ( 0, 0, -1) -> nose (+Z) points left (-u), tail (-Z) right (+u)
+    //   315° (front_left):  view = ( s, 0,  c), right = ( c, 0, -s) -> nose (+Z) points left (-u)
+    // Right-handed basis: right x up == view
+    Eigen::Vector3f view(-std::sin(rad), 0.0f, std::cos(rad));
     Eigen::Vector3f up(0.0f, 1.0f, 0.0f);
     Eigen::Vector3f right = up.cross(view).normalized();
     return CanonicalCamera{name, right, up, view.normalized()};
@@ -65,7 +72,11 @@ float sample_bilinear(const cv::Mat& img_f32, float x, float y, float outside_va
 
 }  // namespace
 
-bool get_canonical_camera(const std::string& view_name, CanonicalCamera& out_cam) {
+bool get_canonical_camera(
+    const std::string& view_name,
+    CanonicalCamera& out_cam,
+    float top_elevation_deg
+) {
     if (view_name == "front") {
         out_cam = make_turntable_camera(view_name, 0.0f);
         return true;
@@ -91,17 +102,20 @@ bool get_canonical_camera(const std::string& view_name, CanonicalCamera& out_cam
         return true;
     }
     if (view_name == "top") {
-        // Looking down from +Y toward -Y: image right = +X, image up = -Z (back)
-        out_cam = CanonicalCamera{
-            view_name,
-            Eigen::Vector3f(1.0f, 0.0f, 0.0f),
-            Eigen::Vector3f(0.0f, 0.0f, -1.0f),
-            Eigen::Vector3f(0.0f, 1.0f, 0.0f)
-        };
+        // Elevated front-top camera: elev=60° (default) or 90° (pure zenith)
+        // view = (0, sin(elev), cos(elev)), right = (+1, 0, 0), up = view x right = (0, cos(elev), -sin(elev))
+        // Right-handed: right x up == view
+        const float elev_clamped = std::clamp(top_elevation_deg, 15.0f, 90.0f);
+        const float elev_rad = elev_clamped * (kPi / 180.0f);
+        const Eigen::Vector3f view(0.0f, std::sin(elev_rad), std::cos(elev_rad));
+        const Eigen::Vector3f right(1.0f, 0.0f, 0.0f);
+        const Eigen::Vector3f up = view.cross(right).normalized();
+        out_cam = CanonicalCamera{view_name, right, up, view.normalized()};
         return true;
     }
     if (view_name == "bottom") {
-        // Looking up from -Y toward +Y: image right = +X, image up = +Z (front)
+        // Looking up from -Y toward +Y: image right = +X, image up = +Z (front/head points UP in image)
+        // Right-handed: right x up = (1,0,0) x (0,0,1) = (0,-1,0) == view
         out_cam = CanonicalCamera{
             view_name,
             Eigen::Vector3f(1.0f, 0.0f, 0.0f),
@@ -143,7 +157,8 @@ VisualHullVolume build_visual_hull(
             continue;
         }
         CanonicalCamera cam;
-        if (!get_canonical_camera(v.view_name, cam)) {
+        const float elev = v.has_custom_elevation ? v.elevation_deg : config.top_elevation_deg;
+        if (!get_canonical_camera(v.view_name, cam, elev)) {
             continue;
         }
         prepared.push_back(PreparedView{
@@ -162,7 +177,7 @@ VisualHullVolume build_visual_hull(
     if (config.voxel_size > 0.0f) {
         res = static_cast<int>(std::round((2.0f * half_ext) / config.voxel_size));
     }
-    res = std::clamp(res, 16, 128);
+    res = std::clamp(res, 16, 160);
 
     vol.resolution = res;
     vol.bounds_half_extent = half_ext;

@@ -16,9 +16,13 @@ namespace core3d {
 struct MeshData {
     std::vector<Eigen::Vector3f> vertices;
     std::vector<Eigen::Vector3f> normals;
-    std::vector<Eigen::Vector3f> colors;     // RGB in [0, 1]
+    std::vector<Eigen::Vector3f> colors;     // RGB in [0, 1] (used for .obj and untextured fallback)
+    std::vector<Eigen::Vector2f> uvs;        // TEXCOORD_0 in [0, 1]^2 (when texture atlas generated)
     std::vector<uint32_t> indices;           // Triangles (multiple of 3)
     std::vector<uint8_t> observed_lock;      // 1 = observed by real view (locked), 0 = interpolated
+    std::vector<uint8_t> texture_png_bytes;  // Embedded PNG texture atlas for .glb
+    int texture_width = 0;
+    int texture_height = 0;
 };
 
 struct MeshFusionConfig {
@@ -28,6 +32,9 @@ struct MeshFusionConfig {
     int laplacian_iterations = 5;
     float laplacian_lambda = 0.45f;
     float observed_cos_threshold = 0.25f;
+    float top_elevation_deg = 60.0f;         // Must match VisualHullConfig::top_elevation_deg
+    bool generate_texture_atlas = true;      // Generate UV + embedded PNG texture atlas in .glb
+    int atlas_tile_size = 512;               // Each of 6 box-projection tiles is 512x512 (atlas = 1536x1024)
     std::string output_glb_path;
     std::string output_obj_path;
 };
@@ -40,6 +47,9 @@ struct MeshFusionResult {
     size_t triangle_count = 0;
     size_t locked_vertex_count = 0;
     size_t smoothed_vertex_count = 0;
+    bool has_texture_atlas = false;
+    int texture_width = 0;
+    int texture_height = 0;
     std::string glb_path;
     std::string obj_path;
     std::string error;

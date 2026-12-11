@@ -200,9 +200,14 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
         return emit_error("reconstruct", "Config JSON missing non-empty 'views' array");
     }
 
+    const auto& views_json = cfg_json["views"];
+    const int default_vox_res = (views_json.size() >= 6) ? 112 : 80;
     const int grid_size = cfg_json.value("grid_size", 512);
-    const int voxel_res = cfg_json.value("voxel_resolution", 80);
+    const int voxel_res = cfg_json.value("voxel_resolution", default_vox_res);
     const float voxel_size = cfg_json.value("voxel_size", 0.0f);
+    const float top_elevation_deg = cfg_json.value("top_elevation_deg", 60.0f);
+    const bool generate_texture_atlas = cfg_json.value("generate_texture_atlas", true);
+    const int atlas_tile_size = cfg_json.value("atlas_tile_size", 512);
     const std::string intermediate_dir = cfg_json.value("intermediate_dir", "");
     const std::string output_glb_path = cfg_json.value("output_glb_path", "");
     const std::string output_obj_path = cfg_json.value("output_obj_path", "");
@@ -223,11 +228,14 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
     // Stage 1: PREPROCESS (BG Removal + Bounding Box Alignment + Brightness Equalization)
     emit_progress("PREPROCESS", 5, "Removing backgrounds and aligning bounding boxes");
 
-    const auto& views_json = cfg_json["views"];
     std::vector<std::string> view_names;
+    std::vector<bool> view_has_elev;
+    std::vector<float> view_elevs;
     std::vector<cv::Mat> aligned_bgrs;
     std::vector<cv::Mat> alpha_masks;
     view_names.reserve(views_json.size());
+    view_has_elev.reserve(views_json.size());
+    view_elevs.reserve(views_json.size());
     aligned_bgrs.reserve(views_json.size());
     alpha_masks.reserve(views_json.size());
 
@@ -253,12 +261,20 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
         }
 
         view_names.push_back(vname);
+        if (item.contains("elevation_deg") && item["elevation_deg"].is_number()) {
+            view_has_elev.push_back(true);
+            view_elevs.push_back(item["elevation_deg"].get<float>());
+        } else {
+            view_has_elev.push_back(false);
+            view_elevs.push_back(top_elevation_deg);
+        }
         aligned_bgrs.push_back(std::move(bg_res.aligned_bgr));
         alpha_masks.push_back(std::move(bg_res.alpha_mask));
     }
 
+    core3d::align_multiview_proportions(view_names, aligned_bgrs, alpha_masks, bg_cfg.bbox_padding_ratio);
     core3d::equalize_view_brightness(aligned_bgrs, alpha_masks);
-    emit_progress("PREPROCESS", 20, "Completed background removal, bbox alignment, and brightness equalization");
+    emit_progress("PREPROCESS", 20, "Completed background removal, LCC filtering, multi-view alignment, and brightness equalization");
 
     // Stage 2: PASS_TRIPASS (512x512 OpenMP Tri-Pass Grid micro-detail extraction)
     emit_progress("PASS_TRIPASS", 25, "Running Tri-Pass Grid micro-detail extraction");
@@ -293,6 +309,8 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
         hv.aligned_bgr = aligned_bgrs[i];
         hv.alpha_mask = alpha_masks[i];
         hv.z_micro = std::move(tp_res.z_micro);
+        hv.has_custom_elevation = view_has_elev[i];
+        hv.elevation_deg = view_elevs[i];
         hull_views.push_back(std::move(hv));
     }
     emit_progress("PASS_TRIPASS", 42, "Completed Tri-Pass Grid for all views");
@@ -319,6 +337,7 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
     core3d::VisualHullConfig hull_cfg;
     hull_cfg.grid_resolution = voxel_res;
     hull_cfg.voxel_size = voxel_size;
+    hull_cfg.top_elevation_deg = top_elevation_deg;
 
     auto hull = core3d::build_visual_hull(hull_views, hull_cfg, emit_progress, &g_cancelled);
     if (hull.cancelled) {
@@ -330,6 +349,9 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
 
     // Stage 4 & 5: VOLUMETRIC_FUSION -> EXPORTING (.glb / .obj)
     core3d::MeshFusionConfig fuse_cfg;
+    fuse_cfg.top_elevation_deg = top_elevation_deg;
+    fuse_cfg.generate_texture_atlas = generate_texture_atlas;
+    fuse_cfg.atlas_tile_size = atlas_tile_size;
     fuse_cfg.output_glb_path = output_glb_path;
     fuse_cfg.output_obj_path = output_obj_path;
 
@@ -348,6 +370,9 @@ int run_reconstruct_mode(const nlohmann::json& cfg_json) {
     data["execution_provider"] = provider;
     data["intra_op_threads"] = omp_threads;
     data["voxel_resolution"] = hull.resolution;
+    data["top_elevation_deg"] = top_elevation_deg;
+    data["bbox_min"] = {hull.bbox_min.x(), hull.bbox_min.y(), hull.bbox_min.z()};
+    data["bbox_max"] = {hull.bbox_max.x(), hull.bbox_max.y(), hull.bbox_max.z()};
     data["extents"] = {hull.extents.x(), hull.extents.y(), hull.extents.z()};
 
     emit_json_line({

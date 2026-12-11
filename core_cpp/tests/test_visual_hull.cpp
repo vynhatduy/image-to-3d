@@ -1,5 +1,6 @@
 #include "visual_hull.hpp"
 
+#include <Eigen/Geometry>
 #include <gtest/gtest.h>
 
 #include <atomic>
@@ -137,4 +138,131 @@ TEST(VisualHullTest, SupportsCancellationFlagSafely) {
 
     EXPECT_TRUE(vol.cancelled);
     EXPECT_FALSE(vol.success);
+}
+
+TEST(VisualHullTest, CanonicalEightViewCameraConventionsAreRightHandedAndConsistent) {
+    const std::vector<std::string> all_views = {
+        "front", "front_right", "right", "back", "left", "front_left", "top", "bottom"
+    };
+    const Eigen::Vector3f nose(0.0f, 0.0f, 1.0f);   // +Z
+    const Eigen::Vector3f tail(0.0f, 0.0f, -1.0f);  // -Z
+
+    for (const auto& name : all_views) {
+        core3d::CanonicalCamera cam;
+        ASSERT_TRUE(core3d::get_canonical_camera(name, cam, 60.0f)) << "Missing view: " << name;
+        // Orthonormal right-handed basis: right x up == view
+        EXPECT_NEAR(cam.right.norm(), 1.0f, 1e-5f);
+        EXPECT_NEAR(cam.up.norm(), 1.0f, 1e-5f);
+        EXPECT_NEAR(cam.view.norm(), 1.0f, 1e-5f);
+        EXPECT_NEAR(cam.right.dot(cam.up), 0.0f, 1e-5f);
+        EXPECT_NEAR((cam.right.cross(cam.up) - cam.view).norm(), 0.0f, 1e-5f) << "Not right-handed: " << name;
+    }
+
+    core3d::CanonicalCamera cam;
+    ASSERT_TRUE(core3d::get_canonical_camera("right", cam));
+    EXPECT_GT(nose.dot(cam.right), 0.99f);   // right (90°): nose (+Z) points right (+u)
+    EXPECT_LT(tail.dot(cam.right), -0.99f);  // right (90°): tail (-Z) points left (-u)
+
+    ASSERT_TRUE(core3d::get_canonical_camera("left", cam));
+    EXPECT_LT(nose.dot(cam.right), -0.99f);  // left (270°): nose (+Z) points left (-u)
+    EXPECT_GT(tail.dot(cam.right), 0.99f);   // left (270°): tail (-Z) points right (+u)
+
+    ASSERT_TRUE(core3d::get_canonical_camera("front_right", cam));
+    EXPECT_GT(nose.dot(cam.right), 0.65f);
+    EXPECT_LT(tail.dot(cam.right), -0.65f);
+
+    ASSERT_TRUE(core3d::get_canonical_camera("front_left", cam));
+    EXPECT_LT(nose.dot(cam.right), -0.65f);
+    EXPECT_GT(tail.dot(cam.right), 0.65f);
+
+    ASSERT_TRUE(core3d::get_canonical_camera("top", cam, 60.0f));
+    EXPECT_NEAR(cam.view.y(), std::sin(60.0f * 3.14159265f / 180.0f), 1e-4f);
+    EXPECT_NEAR(cam.view.z(), std::cos(60.0f * 3.14159265f / 180.0f), 1e-4f);
+    EXPECT_GT(tail.dot(cam.up), 0.8f);   // tail (-Z) projects toward top (+v)
+    EXPECT_LT(nose.dot(cam.up), -0.8f);  // nose (+Z) projects toward bottom (-v)
+
+    ASSERT_TRUE(core3d::get_canonical_camera("bottom", cam));
+    EXPECT_GT(nose.dot(cam.up), 0.99f);   // bottom (-90°): nose (+Z) points UP (+v)
+    EXPECT_LT(tail.dot(cam.up), -0.99f);  // bottom (-90°): tail (-Z) points DOWN (-v)
+}
+
+TEST(VisualHullTest, ReconstructsAsymmetricLShapeAcrossAllEightViewsWithoutAxisFlip) {
+    // Asymmetric 3D L/Z-shape object:
+    //   Torso: x in [-0.20, 0.20], y in [-0.50, 0.50], z in [-0.15, 0.15]
+    //   Upper front nose (+Z): x in [-0.15, 0.15], y in [ 0.15, 0.45], z in [ 0.15, 0.55]
+    //   Lower back tail  (-Z): x in [-0.12, 0.12], y in [-0.45,-0.15], z in [-0.60,-0.15]
+    auto inside_shape = [](const Eigen::Vector3f& p) -> bool {
+        const bool torso = (std::abs(p.x()) <= 0.20f && std::abs(p.y()) <= 0.50f && std::abs(p.z()) <= 0.15f);
+        const bool nose  = (std::abs(p.x()) <= 0.15f && p.y() >= 0.15f && p.y() <= 0.45f && p.z() >= 0.15f && p.z() <= 0.55f);
+        const bool tail  = (std::abs(p.x()) <= 0.12f && p.y() >= -0.45f && p.y() <= -0.15f && p.z() >= -0.60f && p.z() <= -0.15f);
+        return torso || nose || tail;
+    };
+
+    const int sz = 192;
+    const float top_elev = 60.0f;
+    const std::vector<std::string> view_names = {
+        "front", "front_right", "right", "back", "left", "front_left", "top", "bottom"
+    };
+
+    // Ray-march orthographic silhouette for each of the 8 views
+    std::vector<core3d::HullViewInput> views;
+    for (const auto& name : view_names) {
+        core3d::CanonicalCamera cam;
+        ASSERT_TRUE(core3d::get_canonical_camera(name, cam, top_elev));
+
+        cv::Mat mask = cv::Mat::zeros(sz, sz, CV_8UC1);
+        for (int py = 0; py < sz; ++py) {
+            const float v_ndc = 1.0f - 2.0f * (static_cast<float>(py) / static_cast<float>(sz - 1));
+            for (int px = 0; px < sz; ++px) {
+                const float u_ndc = 2.0f * (static_cast<float>(px) / static_cast<float>(sz - 1)) - 1.0f;
+                const Eigen::Vector3f base = u_ndc * cam.right + v_ndc * cam.up;
+                bool hit = false;
+                for (int s = -64; s <= 64; ++s) {
+                    const float t = static_cast<float>(s) / 64.0f;
+                    if (inside_shape(base + t * cam.view)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit) {
+                    mask.at<uchar>(py, px) = 255;
+                }
+            }
+        }
+
+        core3d::HullViewInput hv;
+        hv.view_name = name;
+        hv.alpha_mask = std::move(mask);
+        views.push_back(std::move(hv));
+    }
+
+    core3d::VisualHullConfig cfg;
+    cfg.grid_resolution = 64;
+    cfg.top_elevation_deg = top_elev;
+
+    auto vol = core3d::build_visual_hull(views, cfg);
+    ASSERT_TRUE(vol.success);
+    EXPECT_GT(vol.occupied_voxels, 500U);
+
+    auto world_to_occ = [&](float wx, float wy, float wz) -> uint8_t {
+        const int gx = std::clamp(static_cast<int>(std::floor((wx + vol.bounds_half_extent) / vol.voxel_size)), 0, vol.resolution - 1);
+        const int gy = std::clamp(static_cast<int>(std::floor((wy + vol.bounds_half_extent) / vol.voxel_size)), 0, vol.resolution - 1);
+        const int gz = std::clamp(static_cast<int>(std::floor((wz + vol.bounds_half_extent) / vol.voxel_size)), 0, vol.resolution - 1);
+        return vol.occupancy[vol.index(gx, gy, gz)];
+    };
+
+    // Torso, forward upper nose (+Z, +Y), and backward lower tail (-Z, -Y) MUST be preserved!
+    EXPECT_EQ(world_to_occ(0.0f,  0.0f,  0.0f), 1) << "Torso center was carved!";
+    EXPECT_EQ(world_to_occ(0.0f,  0.30f, 0.42f), 1) << "Forward nose (+Z) was carved or flipped!";
+    EXPECT_EQ(world_to_occ(0.0f, -0.30f, -0.45f), 1) << "Backward tail (-Z) was carved or flipped!";
+
+    // Mirror-flipped regions MUST be empty (proves no Z-axis inversion or truncation)
+    EXPECT_EQ(world_to_occ(0.0f,  0.30f, -0.45f), 0) << "Upper back region should be empty!";
+    EXPECT_EQ(world_to_occ(0.0f, -0.30f,  0.42f), 0) << "Lower front region should be empty!";
+
+    // Verify bounding box extents match ground truth (X=0.40, Y=1.00, Z=1.15)
+    const float tol = 3.0f * vol.voxel_size;
+    EXPECT_NEAR(vol.extents.x(), 0.40f, tol);
+    EXPECT_NEAR(vol.extents.y(), 1.00f, tol);
+    EXPECT_NEAR(vol.extents.z(), 1.15f, tol);
 }

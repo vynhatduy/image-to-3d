@@ -25,13 +25,16 @@ struct HullViewInput {
     cv::Mat alpha_mask;      // CV_8UC1 foreground silhouette (>127 = foreground)
     cv::Mat z_macro;         // CV_32FC1 optional macro depth in [0, 1]
     cv::Mat z_micro;         // CV_32FC1 optional micro depth from Tri-Pass Grid
+    bool has_custom_elevation = false;
+    float elevation_deg = 60.0f; // Optional per-view elevation override (e.g., top at 60° or 90°)
 };
 
 struct VisualHullConfig {
-    int grid_resolution = 80;     // CPU-friendly default (64..96)
+    int grid_resolution = 80;     // CPU-friendly default (64..128)
     float voxel_size = 0.0f;      // Optional override: if > 0, grid_resolution = round(2.0 / voxel_size)
     float bounds_half_extent = 1.0f; // World cube [-1, 1]^3
     int min_views_required = 1;
+    float top_elevation_deg = 60.0f; // Default top-view camera elevation (60° angled top; configurable to 90°)
 };
 
 struct VisualHullVolume {
@@ -68,7 +71,12 @@ struct VisualHullVolume {
 };
 
 // Return canonical orthographic camera basis for a view name (front, right, back, left, top, ...)
-bool get_canonical_camera(const std::string& view_name, CanonicalCamera& out_cam);
+// top_elevation_deg controls the elevation angle of the "top" camera (default 60°; 90° for pure zenith)
+bool get_canonical_camera(
+    const std::string& view_name,
+    CanonicalCamera& out_cam,
+    float top_elevation_deg = 60.0f
+);
 
 // Carve 3D Visual Hull across all provided canonical views in parallel with OpenMP
 VisualHullVolume build_visual_hull(

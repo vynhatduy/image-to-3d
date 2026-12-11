@@ -801,9 +801,15 @@ class StateMachine:
         glb_path = dirs["output"] / "model.glb"
         obj_path = dirs["output"] / "model.obj"
 
+        resolved_voxel_res = voxel_resolution or self._settings.default_voxel_resolution
+        if voxel_resolution is None and len(ready_views) >= 6 and resolved_voxel_res >= 80:
+            resolved_voxel_res = max(resolved_voxel_res, 112)
+
         cfg = {
             "grid_size": self._settings.cpu_grid_size,
-            "voxel_resolution": voxel_resolution or self._settings.default_voxel_resolution,
+            "voxel_resolution": resolved_voxel_res,
+            "top_elevation_deg": 60.0,
+            "generate_texture_atlas": True,
             "models_dir": str(self._settings.models_dir),
             "intermediate_dir": str(dirs["intermediate"]),
             "output_glb_path": str(glb_path),

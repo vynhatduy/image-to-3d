@@ -112,7 +112,18 @@ TEST(MeshFusionTest, FusesVolumeAndExportsValidGlbAndObjFiles) {
     EXPECT_GT(res.locked_vertex_count, 0U);
     EXPECT_GT(res.smoothed_vertex_count, 0U);
 
-    // Verify .glb binary header (magic = "glTF", version = 2)
+    // Texture atlas must be generated with valid PNG header and matching UV array
+    EXPECT_TRUE(res.has_texture_atlas);
+    EXPECT_EQ(res.texture_width, fcfg.atlas_tile_size * 3);
+    EXPECT_EQ(res.texture_height, fcfg.atlas_tile_size * 2);
+    EXPECT_EQ(res.mesh.uvs.size(), res.vertex_count);
+    ASSERT_GT(res.mesh.texture_png_bytes.size(), 64U);
+    EXPECT_EQ(res.mesh.texture_png_bytes[0], 0x89U);
+    EXPECT_EQ(res.mesh.texture_png_bytes[1], 'P');
+    EXPECT_EQ(res.mesh.texture_png_bytes[2], 'N');
+    EXPECT_EQ(res.mesh.texture_png_bytes[3], 'G');
+
+    // Verify .glb binary header (magic = "glTF", version = 2) and embedded PNG texture metadata
     ASSERT_TRUE(fs::exists(fcfg.output_glb_path));
     EXPECT_GT(fs::file_size(fcfg.output_glb_path), 1024U);
     {
@@ -124,6 +135,16 @@ TEST(MeshFusionTest, FusesVolumeAndExportsValidGlbAndObjFiles) {
         EXPECT_EQ(magic, 0x46546C67U);  // "glTF"
         EXPECT_EQ(version, 2U);
         EXPECT_EQ(length, fs::file_size(fcfg.output_glb_path));
+
+        uint32_t json_len = 0, json_type = 0;
+        ifs.read(reinterpret_cast<char*>(&json_len), 4);
+        ifs.read(reinterpret_cast<char*>(&json_type), 4);
+        EXPECT_EQ(json_type, 0x4E4F534AU);  // "JSON"
+        std::string json_str(json_len, '\0');
+        ifs.read(json_str.data(), json_len);
+        EXPECT_NE(json_str.find("TEXCOORD_0"), std::string::npos);
+        EXPECT_NE(json_str.find("baseColorTexture"), std::string::npos);
+        EXPECT_NE(json_str.find("image/png"), std::string::npos);
     }
 
     // Verify .obj file exists and contains vertex + face entries

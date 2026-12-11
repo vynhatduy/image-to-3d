@@ -38,10 +38,22 @@ int resolve_omp_threads(int default_threads = 4);
 // Query available ONNX Runtime providers and select CUDA -> CPUExecutionProvider
 std::string select_execution_provider();
 
-// Remove background (ONNX if model exists, else algorithmic fallback) + Bounding Box Alignment
+// Keep only the largest foreground connected component (removes text labels, watermarks, noise)
+cv::Mat filter_largest_connected_component(const cv::Mat& raw_mask, int threshold = 127);
+
+// Remove background (ONNX if model exists, else algorithmic fallback) + LCC + Bounding Box Alignment
 BgRemoveResult remove_background_and_align(
     const cv::Mat& input_bgr,
     const BgRemoveConfig& config = BgRemoveConfig{}
+);
+
+// Synchronize Y-height across horizontal turntable views (0, 45, 90, 180, 270, 315)
+// and X-width for top/bottom views while keeping centroids aligned at canvas center
+void align_multiview_proportions(
+    const std::vector<std::string>& view_names,
+    std::vector<cv::Mat>& aligned_bgrs,
+    std::vector<cv::Mat>& alpha_masks,
+    float bbox_padding_ratio = 0.12f
 );
 
 // Equalize mean foreground brightness across multiple views (modifies aligned_bgrs in place)
