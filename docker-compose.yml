@@ -1,0 +1,23 @@
+services:
+  reconstructor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    image: image-to-3d-reconstructor:local
+    container_name: image-to-3d-reconstructor
+    ports:
+      - "${APP_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
+      - CPU_GRID_SIZE=${CPU_GRID_SIZE:-512}
+      - WORKSPACE_DIR=/app/workspace
+      - MODELS_DIR=/app/models
+      - CORE3D_WORKER_BIN=/usr/local/bin/core3d_worker
+    volumes:
+      - ./workspace:/app/workspace
+      - ./models:/app/models
+    restart: unless-stopped
