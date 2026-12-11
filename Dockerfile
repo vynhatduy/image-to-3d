@@ -80,6 +80,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libopencv-features2d406t64 \
     libgomp1 \
     python3 \
+    python3-pip \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -90,6 +91,21 @@ COPY --from=cpp-builder /usr/local/bin/core3d_worker /usr/local/bin/core3d_worke
 COPY --from=cpp-builder /usr/local/onnxruntime/lib/libonnxruntime.so* /usr/local/lib/
 RUN ldconfig
 
+COPY backend/requirements.txt /app/backend/requirements.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r /app/backend/requirements.txt
+
+COPY backend/ /app/backend/
+
 EXPOSE 8000
 
-CMD ["/usr/local/bin/core3d_worker", "--help"]
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+# ------------------------------------------------------------------------------
+# Stage 4: Backend Test Runner (pytest + real core3d_worker binary)
+# ------------------------------------------------------------------------------
+FROM runtime AS backend-tester
+
+COPY backend/requirements-dev.txt /app/backend/requirements-dev.txt
+RUN pip3 install --no-cache-dir --break-system-packages -r /app/backend/requirements-dev.txt
+
+CMD ["pytest", "-v", "/app/backend/tests"]
