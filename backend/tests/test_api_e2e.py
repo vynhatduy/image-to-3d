@@ -162,3 +162,121 @@ def test_spa_root_serves_react_index_html(tmp_path: Path) -> None:
     resp = client.get("/")
     assert resp.status_code == 200
     assert '<div id="root"></div>' in resp.text
+
+
+@pytest.mark.asyncio
+async def test_coverage_check_auto_triggers_reconstruct_with_8_webp_views(tmp_path: Path) -> None:
+    """Reproduces bug: uploading all 8 .webp views + calling coverage-check MUST auto-start core3d_worker."""
+    from io import BytesIO
+    from PIL import Image
+    from backend.schemas import ALL_CANONICAL_VIEWS
+
+    client = _make_test_client(tmp_path)
+    gw = MockAIGateway()
+
+    res = client.post(
+        "/api/sessions",
+        json={"prompt": "8-view webp figurine", "intake_mode": "MULTI_GUIDED"},
+    )
+    assert res.status_code == 201
+    sid = res.json()["session_id"]
+
+    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+        init_ev = ws.receive_json()
+        assert init_ev["type"] == "session_update"
+
+        # Upload all 8 canonical views as genuine .webp files
+        for vname in ALL_CANONICAL_VIEWS:
+            png_bytes = await gw.generate_view("8-view webp figurine", vname, seed=88)
+            img = Image.open(BytesIO(png_bytes)).convert("RGB")
+            webp_buf = BytesIO()
+            img.save(webp_buf, format="WEBP", quality=92)
+            up = client.post(
+                f"/api/sessions/{sid}/views/{vname}",
+                files={"file": (f"{vname}.webp", webp_buf.getvalue(), "image/webp")},
+            )
+            assert up.status_code == 200
+            assert up.json()["views"][vname]["status"] == "APPROVED"
+
+        # Call ONLY coverage-check (do NOT manually call /reconstruct)
+        cov = client.post(f"/api/sessions/{sid}/coverage-check")
+        assert cov.status_code == 200
+        cov_data = cov.json()
+        assert cov_data["state"] in ("CORE_3D_ENGINE", "COMPLETED")
+        assert cov_data["engine_locked"] is True
+
+        # Wait on WebSocket for automatic background core3d_worker progress & COMPLETED snapshot
+        ws_stages: list[str] = []
+        completed_snap = None
+        for _ in range(150):
+            ev = ws.receive_json()
+            if ev["type"] == "progress":
+                ws_stages.append(ev["data"]["stage"])
+            elif ev["type"] == "session_update" and ev["data"]["state"] == "COMPLETED":
+                completed_snap = ev["data"]
+                break
+
+        assert completed_snap is not None, f"Never reached COMPLETED; stages={ws_stages}"
+        assert "COMPLETED" in ws_stages
+        assert completed_snap["output_glb_url"] is not None
+
+        glb_resp = client.get(completed_snap["output_glb_url"])
+        assert glb_resp.status_code == 200
+        magic, version, total_len = struct.unpack("<4sII", glb_resp.content[:12])
+        assert magic == b"glTF" and version == 2 and total_len == len(glb_resp.content)
+
+
+@pytest.mark.asyncio
+async def test_background_worker_error_never_swallowed_and_broadcasts_failed(tmp_path: Path) -> None:
+    """If core3d_worker crashes with stderr, background job MUST mark FAILED and broadcast via WS."""
+    import stat
+    import sys
+
+    failing_worker = tmp_path / "failing_worker.py"
+    failing_worker.write_text(
+        "\n".join(
+            [
+                f"#!{sys.executable}",
+                "import json, sys",
+                "mode = sys.argv[sys.argv.index('--mode') + 1]",
+                "if mode == 'validate':",
+                "    print(json.dumps({'type':'result','status':'ok','mode':'validate','data':{'passed':True,'has_duplicates':False,'cancelled':False,'accepted_views':['front','right','back','left','top'],'missing_core_views':[],'duplicate_pairs':[],'errors':[]}}), flush=True)",
+                "    sys.exit(0)",
+                "sys.stderr.write('SIMULATED_CPP_CRASH: bad mesh input\\n')",
+                "sys.stderr.flush()",
+                "sys.exit(2)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    failing_worker.chmod(failing_worker.stat().st_mode | stat.S_IEXEC)
+
+    settings = Settings(
+        workspace_dir=tmp_path,
+        models_dir=tmp_path / "models",
+        core3d_worker_bin=failing_worker,
+        frontend_dist_dir=tmp_path / "none",
+        ai_provider="mock",
+    )
+    client = TestClient(create_app(settings))
+    gw = MockAIGateway()
+
+    sid = client.post("/api/sessions", json={"prompt": "crash test", "intake_mode": "MULTI_GUIDED"}).json()["session_id"]
+    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+        ws.receive_json()
+        for v in ("front", "right", "back", "left", "top"):
+            png_bytes = await gw.generate_view("crash test", v, seed=99)
+            client.post(f"/api/sessions/{sid}/views/{v}", files={"file": (f"{v}.png", png_bytes, "image/png")})
+
+        client.post(f"/api/sessions/{sid}/coverage-check")
+
+        failed_snap = None
+        for _ in range(80):
+            ev = ws.receive_json()
+            if ev["type"] == "session_update" and ev["data"]["state"] == "FAILED":
+                failed_snap = ev["data"]
+                break
+
+        assert failed_snap is not None
+        assert "SIMULATED_CPP_CRASH" in (failed_snap.get("error") or "")
+        assert failed_snap["progress"]["stage"] == "FAILED"
