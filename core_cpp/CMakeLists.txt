@@ -14,6 +14,7 @@ find_package(OpenMP REQUIRED)
 
 add_library(core3d_lib STATIC
     src/validator.cpp
+    src/tri_pass_grid.cpp
 )
 
 target_include_directories(core3d_lib PUBLIC
@@ -49,6 +50,7 @@ if(BUILD_TESTING)
 
     add_executable(core3d_tests
         tests/test_validator.cpp
+        tests/test_tripass.cpp
     )
 
     target_link_libraries(core3d_tests PRIVATE
