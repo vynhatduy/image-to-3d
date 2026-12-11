@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2 / Task 2.2 (`feat/phase2-visual-hull`)**:
+  - Implemented `core_cpp/src/visual_hull.hpp/cpp` via TDD (Red -> Green):
+    - Canonical camera basis for 5 core + 3 optional views (`front`, `right`, `back`, `left`, `top`, `front_right`, `front_left`, `bottom`).
+    - OpenMP parallel 3D voxel ray-carving via 2D silhouette signed-distance intersection (`64³–96³` configurable CPU grid or `voxel_size`), locking exact `(X, Y, Z)` proportions and generating watertight SDF volume.
+  - Verified 20/20 GoogleTest cases passing (exact box `(X, Y, Z)` proportions, symmetric sphere SDF, cancellation safety).
 - **Phase 2 / Task 2.1 (`feat/phase2-onnx-runtime`)**:
   - Added `scripts/download_models.sh` to download lightweight CPU-friendly `.onnx` models (`u2netp.onnx`, `depth_anything_v2_vits.onnx`) into `./models/` (mounted volume, excluded from Docker image).
   - Updated `Dockerfile` and `core_cpp/CMakeLists.txt` to integrate pre-built **ONNX Runtime C++ v1.20.1** (Linux x64) and header-only **tinygltf v2.9.3** (zero source compilation).
