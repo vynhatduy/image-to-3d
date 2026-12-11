@@ -1,0 +1,11 @@
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+frontend/node_modules
+frontend/dist
+workspace/*
+!workspace/.gitkeep
+models/*.onnx
+*.log
