@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 3 / Task 3.4 (`feat/phase3-fastapi-ws-e2e`)**:
+  - Implemented `backend/main.py` FastAPI REST + WebSocket (`/ws/sessions/{session_id}`) server with 2-way Unified Session Schema sync, real-time progress streaming from `core3d_worker`, safe file serving (path-traversal blocked), HTTP `409 Conflict` when `engine_locked=true`, and conditional `frontend/dist` static mount.
+  - Added full E2E integration test (`backend/tests/test_api_e2e.py`): create session -> upload 4 views -> missing `top` -> consent Mock AI -> granular regenerate & approve -> real `core3d_worker --mode reconstruct` -> WebSocket progress stages -> valid binary glTF 2.0 `model.glb` & `model.obj` download.
+  - Verified **24/24 pytest** tests passing inside `backend-tester` Docker image and verified `uvicorn backend.main:app` live healthcheck inside `runtime` image.
+- **Phase 3 / Task 3.3 (`feat/phase3-state-machine`)**:
+  - Implemented 6-step `StateMachine` (`backend/state_machine.py`) via TDD (Red -> Green): `INTAKE_ROUTER` -> `COVERAGE_CHECK` -> `WAIT_AI_CONSENT` -> `AI_VIEW_GEN` -> `USER_REVIEW_GATE` -> `CORE_3D_ENGINE` -> `COMPLETED`.
+  - Covered all 4 intake modes (`PROMPT`, `SINGLE_IMAGE`, `MULTI_GUIDED` with instant duplicate blocking & `skip_slot`, `MULTI_AUTO` with batch duplicate filtering & `relabel_view`), granular per-view AI approval/regeneration, and strict `engine_locked=true` read-only + AI lock (`SessionLockedError`).
+- **Phase 3 / Task 3.2 (`feat/phase3-runner-ai-gateway`)**:
+  - Implemented `JobRunner` ABC & `LocalSubprocessRunner` (`backend/job_runner.py`) invoking `/usr/local/bin/core3d_worker` via `asyncio.create_subprocess_exec`, `asyncio.Semaphore(1)` CPU serialization, JSON-lines `stdout` streaming, and safe `SIGTERM` cancellation.
+  - Implemented `AIGateway` ABC, `MockAIGateway` (offline Pillow multi-view generator with distinct pHash/ORB features), `OpenAICompatibleGateway`, `ComfyUIGateway`, and strict `EngineLockedError` guard (`backend/ai_gateway.py`).
+- **Phase 3 / Task 3.1 (`feat/phase3-storage-sqlite`)**:
+  - Added `backend/requirements.txt`, `backend/requirements-dev.txt`, `backend/config.py`, Pydantic v2 Unified Session Schema (`backend/schemas.py`), `StorageAdapter` + `LocalDiskStorage` with path-traversal protection (`backend/storage.py`), and SQLite persistence (`backend/database.py` at `workspace/app.db`).
+  - Updated `Dockerfile` with Python backend dependencies in `runtime` (`uvicorn`) and `backend-tester` (`pytest`) stage; updated `.env.example` with `AI_PROVIDER=mock`.
 - **Phase 2 / Task 2.4 (`feat/phase2-reconstruct-cli-e2e`)**:
   - Wired `--mode reconstruct` into `core_cpp/src/main.cpp` streaming JSON-lines stages (`PREPROCESS` -> `PASS_TRIPASS` -> `DEPTH_HULL` -> `VOLUMETRIC_FUSION` -> `EXPORTING` -> `COMPLETED`) with `SIGTERM` cancellation safety.
   - Added `core_cpp/tests/run_e2e_reconstruct.py` E2E smoke test & CPU benchmark from 5 synthetic canonical views (`512x512`, `80³` voxel grid) -> verified valid `model.glb` (`781.5 KB`, 13,318 vertices, 26,632 triangles) and `model.obj` in **0.258s** wall time and **155.6 MB** peak RSS on CPU (`OMP_NUM_THREADS=4`).
