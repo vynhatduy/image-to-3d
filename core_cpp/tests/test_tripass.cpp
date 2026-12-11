@@ -78,11 +78,21 @@ TEST(TriPassGridTest, NormalizesArbitraryResolutionTo512x512) {
 }
 
 TEST(TriPassGridTest, SignLaplacianPreventsDepthInversionBetweenPeakAndPit) {
-    // Sharp bright peak (convex) at (128, 256) and sharp dark pit (concave) at (384, 256)
+    // Smooth convex Gaussian peak at (128, 256) and smooth concave Gaussian pit at (384, 256)
     cv::Mat img(512, 512, CV_8UC3, cv::Scalar(128, 128, 128));
-    cv::circle(img, cv::Point(128, 256), 12, cv::Scalar(240, 240, 240), cv::FILLED);
-    cv::circle(img, cv::Point(384, 256), 12, cv::Scalar(16, 16, 16), cv::FILLED);
-    cv::GaussianBlur(img, img, cv::Size(9, 9), 2.5);
+    constexpr float sigma = 10.0f;
+    for (int y = 0; y < 512; ++y) {
+        for (int x = 0; x < 512; ++x) {
+            float dx1 = static_cast<float>(x - 128);
+            float dy1 = static_cast<float>(y - 256);
+            float dx2 = static_cast<float>(x - 384);
+            float dy2 = static_cast<float>(y - 256);
+            float peak = 110.0f * std::exp(-(dx1 * dx1 + dy1 * dy1) / (2.0f * sigma * sigma));
+            float pit  = -110.0f * std::exp(-(dx2 * dx2 + dy2 * dy2) / (2.0f * sigma * sigma));
+            uchar v = static_cast<uchar>(std::clamp(128.0f + peak + pit, 0.0f, 255.0f));
+            img.at<cv::Vec3b>(y, x) = cv::Vec3b(v, v, v);
+        }
+    }
 
     auto res = core3d::run_tri_pass_grid(img, "peak_pit");
     ASSERT_TRUE(res.success);

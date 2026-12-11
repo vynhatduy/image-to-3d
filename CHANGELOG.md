@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 1 / Task 1.3 (`feat/phase1-core-tripass`)**:
+  - Implemented `core_cpp/src/tri_pass_grid.hpp` & `tri_pass_grid.cpp` via TDD (Red -> Green):
+    - OpenMP parallel 3-pass pipeline on CPU-capped `512x512` normalized grid.
+    - Pass 1 (RGB): 3-channel Sobel edge extraction (`Z_rgb`).
+    - Pass 2 (Negative `255 - RGB`): High-pass Gaussian detail extraction multiplied by `sign(Laplacian_gray)` to prevent depth inversion.
+    - Pass 3 (Gray/Luminance): physical shading preservation (`Z_gray`).
+    - Weighted fusion `Z_micro = 0.55 * Z_gray + 0.30 * Z_rgb + 0.15 * sign(Laplacian_gray) * |D_neg|`, intermediate debug PNG output, progress callbacks, and cancellation flag support.
+  - Verified 13/13 GoogleTest cases passing inside CPU-only Docker container (`OMP_NUM_THREADS=4`).
 - **Phase 1 / Task 1.2 (`feat/phase1-core-validator`)**:
   - Added `core_cpp/CMakeLists.txt` (C++20, `-O3`, OpenMP, OpenCV, Eigen3, nlohmann_json, GoogleTest/CTest).
   - Implemented `core_cpp/src/validator.hpp` & `validator.cpp` via TDD (Red -> Green):
