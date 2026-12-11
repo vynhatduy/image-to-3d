@@ -7,6 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 4 / Task 4.4 (`feat/phase4-docker-spa-integration`)**:
+  - Updated `Dockerfile` with `frontend-builder` (`node:20-slim`, `npm ci && npm run build`) and `frontend-tester` stages, copying `frontend/dist` directly into the single `runtime` container served by FastAPI on port `8000`; added `.dockerignore`.
+  - Added SPA root serving test (`test_spa_root_serves_react_index_html`) in `backend/tests/test_api_e2e.py`.
+  - Verified full Docker suite: **12/12 Vitest**, **25/25 Pytest**, and live container verification (`GET /` React SPA `200 OK`, `GET /api/health`, `POST /api/sessions`, and live `ws://127.0.0.1:8000/ws/sessions/{id}`).
+- **Phase 4 / Task 4.3 (`feat/phase4-chat-and-3d-viewport`)**:
+  - Implemented `ChatPanel` (`frontend/src/components/ChatPanel.tsx`) with Prompt/image drag-drop input, quick Guided/Auto mode buttons, inline `WAIT_AI_CONSENT` action cards (`[Đồng ý gọi AI tạo bù]` / `[Bỏ qua, dựng 3D ngay]`), and `engine_locked = true` download status card.
+  - Implemented `Viewport3D` (`frontend/src/components/Viewport3D.tsx`) using `@react-three/fiber` + `@react-three/drei` (`OrbitControls`, `useGLTF`), wireframe toggle, real-time C++ stage progress bar, `[Hủy tác vụ]` (`SIGTERM`), and `.glb` / `.obj` downloads; assembled Split-Screen layout (68% Left / 32% Right) in `App.tsx`.
+- **Phase 4 / Task 4.2 (`feat/phase4-visual-canvas`)**:
+  - Implemented `GuidedSlotGrid` (5 core + 3 optional views, active highlight, green approved, red duplicate warning with pHash/ORB reason, dashed `Missing` badge, `AI Generated` granular `[✓ Duyệt]` / `[↻ Tạo lại]` & zoom comparison modal, `skip_slot`, and `read-only` State Guardrails).
+  - Implemented `AutoBatchDropzone` (300ms debounced multi-image dropzone, classified summary table, duplicate count, missing list, and relabel dropdown).
+- **Phase 4 / Task 4.1 (`feat/phase4-frontend-store`)**:
+  - Scaffolded `frontend/` (Vite + React 18 + TypeScript + Zustand + Three.js + Vitest + React Testing Library).
+  - Implemented Unified Session Schema TypeScript types (`src/types/session.ts`), REST client (`src/api/client.ts`), and 2-way auto-reconnecting WebSocket Zustand store (`src/store/useSessionStore.ts`) via TDD (Red -> Green).
 - **Phase 3 / Task 3.4 (`feat/phase3-fastapi-ws-e2e`)**:
   - Implemented `backend/main.py` FastAPI REST + WebSocket (`/ws/sessions/{session_id}`) server with 2-way Unified Session Schema sync, real-time progress streaming from `core3d_worker`, safe file serving (path-traversal blocked), HTTP `409 Conflict` when `engine_locked=true`, and conditional `frontend/dist` static mount.
   - Added full E2E integration test (`backend/tests/test_api_e2e.py`): create session -> upload 4 views -> missing `top` -> consent Mock AI -> granular regenerate & approve -> real `core3d_worker --mode reconstruct` -> WebSocket progress stages -> valid binary glTF 2.0 `model.glb` & `model.obj` download.
