@@ -1,9 +1,23 @@
 # ==============================================================================
 # Multi-stage Dockerfile for Local-First 2D-to-3D Reconstructor (CPU-Only First)
-# Stage 1: cpp-builder  - Pre-built ONNX Runtime + tinygltf + C++20 Core build
-# Stage 2: cpp-tester   - Run GoogleTest (CTest) & Python E2E smoke tests
-# Stage 3: runtime      - Lightweight single-container runtime on port 8000
+# Stage 1: frontend-builder - Node 20 build React + Vite SPA -> frontend/dist
+# Stage 2: frontend-tester  - Run Vitest unit & component tests
+# Stage 3: cpp-builder      - Pre-built ONNX Runtime + tinygltf + C++20 Core
+# Stage 4: cpp-tester       - Run GoogleTest (CTest) & Python E2E smoke tests
+# Stage 5: runtime          - Single-container runtime on port 8000 (SPA + API + C++)
+# Stage 6: backend-tester   - Run Pytest unit & E2E integration tests
 # ==============================================================================
+
+FROM node:20-slim AS frontend-builder
+
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM frontend-builder AS frontend-tester
+CMD ["npm", "test"]
 
 FROM ubuntu:24.04 AS cpp-builder
 
@@ -95,6 +109,7 @@ COPY backend/requirements.txt /app/backend/requirements.txt
 RUN pip3 install --no-cache-dir --break-system-packages -r /app/backend/requirements.txt
 
 COPY backend/ /app/backend/
+COPY --from=frontend-builder /frontend/dist /app/frontend/dist
 
 EXPOSE 8000
 

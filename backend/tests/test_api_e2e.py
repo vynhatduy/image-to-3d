@@ -142,3 +142,23 @@ async def test_full_e2e_guided_4_views_ai_fill_top_review_ws_and_glb(tmp_path: P
     assert trav.status_code in (400, 404)
     trav2 = client.get(f"/api/sessions/{sid}/files/unknown_bucket/x.png")
     assert trav2.status_code == 400
+
+
+def test_spa_root_serves_react_index_html(tmp_path: Path) -> None:
+    dist_dir = tmp_path / "frontend_dist"
+    dist_dir.mkdir(parents=True, exist_ok=True)
+    (dist_dir / "index.html").write_text(
+        '<!doctype html><html><body><div id="root"></div></body></html>',
+        encoding="utf-8",
+    )
+    settings = Settings(
+        workspace_dir=tmp_path,
+        models_dir=tmp_path / "models",
+        core3d_worker_bin=Path("/usr/local/bin/core3d_worker"),
+        frontend_dist_dir=dist_dir,
+        ai_provider="mock",
+    )
+    client = TestClient(create_app(settings))
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert '<div id="root"></div>' in resp.text
