@@ -31,6 +31,7 @@ add_library(core3d_lib STATIC
     src/bg_remover.cpp
     src/depth_estimator.cpp
     src/visual_hull.cpp
+    src/mesh_fusion.cpp
 )
 
 target_include_directories(core3d_lib PUBLIC
@@ -72,6 +73,7 @@ if(BUILD_TESTING)
         tests/test_tripass.cpp
         tests/test_onnx_modules.cpp
         tests/test_visual_hull.cpp
+        tests/test_mesh_fusion.cpp
     )
 
     target_link_libraries(core3d_tests PRIVATE
