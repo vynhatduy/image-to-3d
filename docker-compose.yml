@@ -14,10 +14,24 @@ services:
     environment:
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-4}
       - CPU_GRID_SIZE=${CPU_GRID_SIZE:-512}
+      - DEFAULT_VOXEL_RESOLUTION=${DEFAULT_VOXEL_RESOLUTION:-80}
+      - AI_PROVIDER=${AI_PROVIDER:-mock}
       - WORKSPACE_DIR=/app/workspace
       - MODELS_DIR=/app/models
       - CORE3D_WORKER_BIN=/usr/local/bin/core3d_worker
     volumes:
       - ./workspace:/app/workspace
       - ./models:/app/models
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request, sys; r = urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3); sys.exit(0 if r.status == 200 else 1)",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     restart: unless-stopped
