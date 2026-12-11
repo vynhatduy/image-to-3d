@@ -2,11 +2,46 @@
 
 from __future__ import annotations
 
+from io import BytesIO
+import logging
 from pathlib import Path
+import sys
 from typing import Any, Awaitable, Callable, Optional
 import uuid
 
+from PIL import Image, ImageOps
+
 from backend.ai_gateway import AIGateway, EngineLockedError
+
+logger = logging.getLogger("core3d.state_machine")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
+
+
+def _normalize_image_to_png(filename: str, data: bytes) -> tuple[str, bytes]:
+    """Decode any Pillow-supported image (including .webp, RGBA, EXIF-rotated) to clean RGB PNG."""
+    try:
+        with Image.open(BytesIO(data)) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                bg.alpha_composite(rgba)
+                rgb = bg.convert("RGB")
+            else:
+                rgb = img.convert("RGB")
+            out = BytesIO()
+            rgb.save(out, format="PNG")
+            return ".png", out.getvalue()
+    except Exception:
+        # Keep raw bytes for non-image payloads in edge-case unit tests
+        ext = Path(filename).suffix.lower() or ".png"
+        if ext not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+            ext = ".png"
+        return ext, data
 from backend.config import Settings
 from backend.database import SessionDatabase
 from backend.job_runner import JobRunner
@@ -221,11 +256,9 @@ class StateMachine:
         if view_name not in ALL_CANONICAL_VIEWS:
             raise ValueError(f"Unsupported canonical view: {view_name!r}")
 
-        ext = Path(filename).suffix.lower() or ".png"
-        if ext not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
-            ext = ".png"
+        ext, normalized_data = _normalize_image_to_png(filename, data)
         stored_name = f"{view_name}_{uuid.uuid4().hex[:6]}{ext}"
-        rel_path = self._storage.save_bytes(session_id, "inputs", stored_name, data)
+        rel_path = self._storage.save_bytes(session_id, "inputs", stored_name, normalized_data)
         abs_path = self._storage.resolve_safe_path(session_id, rel_path)
 
         # Immediately validate against already-accepted views via C++ core3d_worker
@@ -362,12 +395,10 @@ class StateMachine:
 
         staged: list[tuple[str, str, str, Path]] = []
         for idx, (fname, data) in enumerate(files):
-            ext = Path(fname).suffix.lower() or ".png"
-            if ext not in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
-                ext = ".png"
+            ext, normalized_data = _normalize_image_to_png(fname, data)
             temp_id = f"batch_{idx}"
             stored_name = f"{temp_id}_{uuid.uuid4().hex[:6]}{ext}"
-            rel_path = self._storage.save_bytes(session_id, "inputs", stored_name, data)
+            rel_path = self._storage.save_bytes(session_id, "inputs", stored_name, normalized_data)
             abs_path = self._storage.resolve_safe_path(session_id, rel_path)
             staged.append((temp_id, fname, rel_path, abs_path))
 
@@ -537,13 +568,18 @@ class StateMachine:
             self._db.update_session_fields(
                 session_id,
                 state=SessionState.CORE_3D_ENGINE,
+                engine_locked=True,
                 duplicate_warnings=[],
                 missing_core_views=[],
+                progress=ProgressInfo(
+                    stage="PREPROCESS",
+                    progress=0,
+                    message="Đang tự động khởi chạy Core 3D C++20...",
+                ),
             )
             await self._add_chat(
                 session_id,
-                content="Đã đủ 5 góc cốt lõi và không có ảnh trùng! Sẵn sàng chạy Core 3D Engine.",
-                actions=[ActionButton(id="start_reconstruct", label="Bắt đầu dựng 3D", variant="primary")],
+                content="Đã đủ 5 góc cốt lõi và không có ảnh trùng! Đang tự động khóa AI tạo sinh và khởi chạy Core 3D Engine...",
                 event_cb=event_cb,
             )
 
@@ -780,7 +816,12 @@ class StateMachine:
             self._db.update_session_fields(session_id, progress=p)
             await self._emit(event_cb, "progress", p.model_dump())
 
-        result = await self._runner.run_reconstruct(session_id, cfg, progress_cb=on_progress)
+        try:
+            result = await self._runner.run_reconstruct(session_id, cfg, progress_cb=on_progress)
+        except Exception as exc:
+            logger.exception("Unhandled error during reconstruction (session=%s)", session_id)
+            result = {"type": "result", "status": "error", "error": f"Unhandled reconstruction error: {exc}"}
+
         status = result.get("status")
 
         if status == "ok":

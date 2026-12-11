@@ -171,59 +171,59 @@ async def test_coverage_check_auto_triggers_reconstruct_with_8_webp_views(tmp_pa
     from PIL import Image
     from backend.schemas import ALL_CANONICAL_VIEWS
 
-    client = _make_test_client(tmp_path)
-    gw = MockAIGateway()
+    with _make_test_client(tmp_path) as client:
+        gw = MockAIGateway()
 
-    res = client.post(
-        "/api/sessions",
-        json={"prompt": "8-view webp figurine", "intake_mode": "MULTI_GUIDED"},
-    )
-    assert res.status_code == 201
-    sid = res.json()["session_id"]
+        res = client.post(
+            "/api/sessions",
+            json={"prompt": "8-view webp figurine", "intake_mode": "MULTI_GUIDED"},
+        )
+        assert res.status_code == 201
+        sid = res.json()["session_id"]
 
-    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
-        init_ev = ws.receive_json()
-        assert init_ev["type"] == "session_update"
+        with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+            init_ev = ws.receive_json()
+            assert init_ev["type"] == "session_update"
 
-        # Upload all 8 canonical views as genuine .webp files
-        for vname in ALL_CANONICAL_VIEWS:
-            png_bytes = await gw.generate_view("8-view webp figurine", vname, seed=88)
-            img = Image.open(BytesIO(png_bytes)).convert("RGB")
-            webp_buf = BytesIO()
-            img.save(webp_buf, format="WEBP", quality=92)
-            up = client.post(
-                f"/api/sessions/{sid}/views/{vname}",
-                files={"file": (f"{vname}.webp", webp_buf.getvalue(), "image/webp")},
-            )
-            assert up.status_code == 200
-            assert up.json()["views"][vname]["status"] == "APPROVED"
+            # Upload all 8 canonical views as genuine .webp files
+            for vname in ALL_CANONICAL_VIEWS:
+                png_bytes = await gw.generate_view("8-view webp figurine", vname, seed=88)
+                img = Image.open(BytesIO(png_bytes)).convert("RGB")
+                webp_buf = BytesIO()
+                img.save(webp_buf, format="WEBP", quality=92)
+                up = client.post(
+                    f"/api/sessions/{sid}/views/{vname}",
+                    files={"file": (f"{vname}.webp", webp_buf.getvalue(), "image/webp")},
+                )
+                assert up.status_code == 200
+                assert up.json()["views"][vname]["status"] == "APPROVED"
 
-        # Call ONLY coverage-check (do NOT manually call /reconstruct)
-        cov = client.post(f"/api/sessions/{sid}/coverage-check")
-        assert cov.status_code == 200
-        cov_data = cov.json()
-        assert cov_data["state"] in ("CORE_3D_ENGINE", "COMPLETED")
-        assert cov_data["engine_locked"] is True
+            # Call ONLY coverage-check (do NOT manually call /reconstruct)
+            cov = client.post(f"/api/sessions/{sid}/coverage-check")
+            assert cov.status_code == 200
+            cov_data = cov.json()
+            assert cov_data["state"] in ("CORE_3D_ENGINE", "COMPLETED")
+            assert cov_data["engine_locked"] is True
 
-        # Wait on WebSocket for automatic background core3d_worker progress & COMPLETED snapshot
-        ws_stages: list[str] = []
-        completed_snap = None
-        for _ in range(150):
-            ev = ws.receive_json()
-            if ev["type"] == "progress":
-                ws_stages.append(ev["data"]["stage"])
-            elif ev["type"] == "session_update" and ev["data"]["state"] == "COMPLETED":
-                completed_snap = ev["data"]
-                break
+            # Wait on WebSocket for automatic background core3d_worker progress & COMPLETED snapshot
+            ws_stages: list[str] = []
+            completed_snap = None
+            for _ in range(150):
+                ev = ws.receive_json()
+                if ev["type"] == "progress":
+                    ws_stages.append(ev["data"]["stage"])
+                elif ev["type"] == "session_update" and ev["data"]["state"] == "COMPLETED":
+                    completed_snap = ev["data"]
+                    break
 
-        assert completed_snap is not None, f"Never reached COMPLETED; stages={ws_stages}"
-        assert "COMPLETED" in ws_stages
-        assert completed_snap["output_glb_url"] is not None
+            assert completed_snap is not None, f"Never reached COMPLETED; stages={ws_stages}"
+            assert "COMPLETED" in ws_stages
+            assert completed_snap["output_glb_url"] is not None
 
-        glb_resp = client.get(completed_snap["output_glb_url"])
-        assert glb_resp.status_code == 200
-        magic, version, total_len = struct.unpack("<4sII", glb_resp.content[:12])
-        assert magic == b"glTF" and version == 2 and total_len == len(glb_resp.content)
+            glb_resp = client.get(completed_snap["output_glb_url"])
+            assert glb_resp.status_code == 200
+            magic, version, total_len = struct.unpack("<4sII", glb_resp.content[:12])
+            assert magic == b"glTF" and version == 2 and total_len == len(glb_resp.content)
 
 
 @pytest.mark.asyncio
@@ -258,25 +258,25 @@ async def test_background_worker_error_never_swallowed_and_broadcasts_failed(tmp
         frontend_dist_dir=tmp_path / "none",
         ai_provider="mock",
     )
-    client = TestClient(create_app(settings))
-    gw = MockAIGateway()
+    with TestClient(create_app(settings)) as client:
+        gw = MockAIGateway()
 
-    sid = client.post("/api/sessions", json={"prompt": "crash test", "intake_mode": "MULTI_GUIDED"}).json()["session_id"]
-    with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
-        ws.receive_json()
-        for v in ("front", "right", "back", "left", "top"):
-            png_bytes = await gw.generate_view("crash test", v, seed=99)
-            client.post(f"/api/sessions/{sid}/views/{v}", files={"file": (f"{v}.png", png_bytes, "image/png")})
+        sid = client.post("/api/sessions", json={"prompt": "crash test", "intake_mode": "MULTI_GUIDED"}).json()["session_id"]
+        with client.websocket_connect(f"/ws/sessions/{sid}") as ws:
+            ws.receive_json()
+            for v in ("front", "right", "back", "left", "top"):
+                png_bytes = await gw.generate_view("crash test", v, seed=99)
+                client.post(f"/api/sessions/{sid}/views/{v}", files={"file": (f"{v}.png", png_bytes, "image/png")})
 
-        client.post(f"/api/sessions/{sid}/coverage-check")
+            client.post(f"/api/sessions/{sid}/coverage-check")
 
-        failed_snap = None
-        for _ in range(80):
-            ev = ws.receive_json()
-            if ev["type"] == "session_update" and ev["data"]["state"] == "FAILED":
-                failed_snap = ev["data"]
-                break
+            failed_snap = None
+            for _ in range(80):
+                ev = ws.receive_json()
+                if ev["type"] == "session_update" and ev["data"]["state"] == "FAILED":
+                    failed_snap = ev["data"]
+                    break
 
-        assert failed_snap is not None
-        assert "SIMULATED_CPP_CRASH" in (failed_snap.get("error") or "")
-        assert failed_snap["progress"]["stage"] == "FAILED"
+            assert failed_snap is not None
+            assert "SIMULATED_CPP_CRASH" in (failed_snap.get("error") or "")
+            assert failed_snap["progress"]["stage"] == "FAILED"

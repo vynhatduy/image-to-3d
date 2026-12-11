@@ -28,7 +28,7 @@ void handle_signal(int /*sig*/) {
 
 void emit_json_line(const nlohmann::json& payload) {
     std::lock_guard<std::mutex> lock(g_stdout_mutex);
-    std::cout << payload.dump() << std::endl;
+    std::cout << payload.dump() << '\n' << std::flush;
 }
 
 void emit_progress(const std::string& stage, int progress, const std::string& message) {
