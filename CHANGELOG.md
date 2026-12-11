@@ -4,9 +4,20 @@ All notable changes to the **Local-First 2D-to-3D Reconstructor** project will b
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.0] - 2026-12-11
 
 ### Added
+- **Phase 5 / Task 5.4 (`feat/phase5-release-v1`)**:
+  - Added comprehensive operational documentation in `README.md` (architecture, 1-command `docker compose up --build -d`, `.env` AI provider setup, `scripts/download_models.sh`, and full test/benchmark commands).
+  - Completed final full-stack regression verification across all suites: **22/22 C++ GoogleTest**, **25/25 Backend Pytest**, **12/12 Frontend Vitest**, and **7/7 Live 1-Container E2E checks**.
+  - Tagged and released **`v1.0.0`**.
+- **Phase 5 / Task 5.3 (`feat/phase5-docker-compose-healthcheck`)**:
+  - Updated `docker-compose.yml` with built-in HTTP healthcheck (`GET /api/health`), `DEFAULT_VOXEL_RESOLUTION`, `AI_PROVIDER`, volume mounts (`./workspace`, `./models`), and `restart: unless-stopped`.
+  - Verified clean end-to-end startup with `docker compose up --build -d` reaching `healthy` state and serving SPA + API on port `8000`.
+- **Phase 5 / Task 5.2 (`feat/phase5-cpu-benchmark-tuning`)**:
+  - Added `scripts/benchmark_cpu.py` and published `docs/BENCHMARK.md` measuring CPU-only performance (`512x512`, 5 canonical views): `0.938s` wall time, `104.3 MB` peak RSS, `43,074` vertices / `88,488` triangles at default `80³` (`voxel_size=0.025`, `OMP_NUM_THREADS=4`, Tri-Pass weights `0.55 / 0.30 / 0.15`).
+- **Phase 5 / Task 5.1 (`feat/phase5-live-e2e-suite`)**:
+  - Added `tests/e2e_container_suite.py` verifying all 4 intake branches (`PROMPT`, `SINGLE_IMAGE`, `MULTI_GUIDED`, `MULTI_AUTO`), `engine_locked = true` read-only enforcement, `SIGTERM` cancellation with zero zombie `core3d_worker` processes, and SQLite + `./workspace` persistence across container restarts.
 - **Phase 4 / Task 4.4 (`feat/phase4-docker-spa-integration`)**:
   - Updated `Dockerfile` with `frontend-builder` (`node:20-slim`, `npm ci && npm run build`) and `frontend-tester` stages, copying `frontend/dist` directly into the single `runtime` container served by FastAPI on port `8000`; added `.dockerignore`.
   - Added SPA root serving test (`test_spa_root_serves_react_index_html`) in `backend/tests/test_api_e2e.py`.
