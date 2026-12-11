@@ -1,7 +1,7 @@
 import React, { Suspense, useEffect, useMemo, useState } from "react";
 import { Canvas } from "@react-three/fiber";
 import { Center, OrbitControls, useGLTF } from "@react-three/drei";
-import { Box, Download, Grid, Loader2, OctagonX } from "lucide-react";
+import { AlertTriangle, Box, Download, Grid, Loader2, OctagonX, RotateCcw } from "lucide-react";
 import * as THREE from "three";
 import { useSessionStore } from "../store/useSessionStore";
 
@@ -43,12 +43,15 @@ function GlbModel({ url, wireframe }: { url: string; wireframe: boolean }) {
 export function Viewport3D() {
   const session = useSessionStore((s) => s.session);
   const cancelReconstruction = useSessionStore((s) => s.cancelReconstruction);
+  const startReconstruction = useSessionStore((s) => s.startReconstruction);
   const [wireframe, setWireframe] = useState(false);
 
   if (!session) return null;
 
   const isRunning = session.state === "CORE_3D_ENGINE";
   const isCompleted = session.state === "COMPLETED" && Boolean(session.output_glb_url);
+  const isFailed = session.state === "FAILED";
+  const isCancelled = session.state === "CANCELLED";
   const prog = session.progress;
 
   return (
@@ -74,6 +77,17 @@ export function Viewport3D() {
               onClick={() => void cancelReconstruction()}
             >
               <OctagonX size={15} /> Hủy tác vụ
+            </button>
+          )}
+
+          {(isFailed || isCancelled) && (
+            <button
+              type="button"
+              data-testid="retry-job-btn"
+              className="btn btn-primary"
+              onClick={() => void startReconstruction()}
+            >
+              <RotateCcw size={15} /> Thử dựng lại
             </button>
           )}
 
@@ -141,6 +155,19 @@ export function Viewport3D() {
             </Suspense>
             <OrbitControls makeDefault enableDamping />
           </Canvas>
+        ) : isFailed || isCancelled ? (
+          <div className="viewport-loading" data-testid="viewport-error">
+            <AlertTriangle size={40} color="#f87171" />
+            <h3>{isFailed ? "Lỗi khi dựng lưới 3D" : "Đã hủy tiến trình dựng 3D"}</h3>
+            <p>{session.error || prog.message || "Vui lòng thử dựng lại."}</p>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void startReconstruction()}
+            >
+              <RotateCcw size={15} /> Thử dựng lại
+            </button>
+          </div>
         ) : (
           <div className="viewport-loading">
             <Loader2 size={40} className="spin" />

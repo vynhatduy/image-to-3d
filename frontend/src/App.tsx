@@ -24,6 +24,8 @@ export function App() {
   const readOnly = selectIsReadOnly(session);
   const show3DViewport =
     session?.state === "CORE_3D_ENGINE" ||
+    session?.state === "FAILED" ||
+    session?.state === "CANCELLED" ||
     (session?.state === "COMPLETED" && Boolean(session.output_glb_url));
 
   return (

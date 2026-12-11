@@ -4,6 +4,16 @@ All notable changes to the **Local-First 2D-to-3D Reconstructor** project will b
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.0.1] - 2026-12-11
+
+### Fixed
+- **Auto-Trigger 3D Reconstruction (`fix/auto-reconstruct-webp-error-handling`)**:
+  - Automatically schedule background `core3d_worker --mode reconstruct` (with duplicate-job guard) on every state transition into `CORE_3D_ENGINE` (`POST /coverage-check`, `POST /ai-consent`, `POST /review/{view}`, and WebSocket actions), fixing the UI hanging at `0%`.
+  - Normalized uploaded images (`.webp`, RGBA, EXIF-rotated) to clean RGB `.png` via Pillow on ingest so `core3d_worker` reliably processes all 8 canonical `.webp` views.
+  - Added explicit `std::flush` on every JSON-lines output in `core_cpp/src/main.cpp`.
+  - Ensured background worker crashes/exceptions are never swallowed: full `stderr` & traceback are logged to `uvicorn` stdout, persisted as `FAILED`, and broadcast via WebSocket; added error + `[Thử dựng lại]` retry UI in `Viewport3D`.
+  - Added regression tests (`test_coverage_check_auto_triggers_reconstruct_with_8_webp_views`, `test_background_worker_error_never_swallowed_and_broadcasts_failed`) — **27/27 Pytest** and **12/12 Vitest** passing.
+
 ## [1.0.0] - 2026-12-11
 
 ### Added

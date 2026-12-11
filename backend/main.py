@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import mimetypes
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
@@ -16,9 +19,16 @@ from backend.ai_gateway import EngineLockedError, create_ai_gateway
 from backend.config import Settings
 from backend.database import SessionDatabase
 from backend.job_runner import LocalSubprocessRunner
-from backend.schemas import ChatMessage, IntakeMode, SessionSnapshot
+from backend.schemas import ChatMessage, IntakeMode, ProgressInfo, SessionSnapshot, SessionState
 from backend.state_machine import SessionLockedError, StateMachine
 from backend.storage import LocalDiskStorage
+
+logger = logging.getLogger("core3d.api")
+if not logger.handlers:
+    _handler = logging.StreamHandler(sys.stdout)
+    _handler.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
+    logger.addHandler(_handler)
+    logger.setLevel(logging.INFO)
 
 
 class ConnectionManager:
@@ -124,6 +134,50 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
         return _cb
 
+    running_reconstruct_tasks: dict[str, asyncio.Task[SessionSnapshot]] = {}
+
+    async def _run_reconstruct_guarded(
+        session_id: str,
+        voxel_resolution: Optional[int] = None,
+    ) -> SessionSnapshot:
+        cb = _event_cb(session_id)
+        try:
+            logger.info("Starting Core 3D reconstruction task for session=%s", session_id)
+            return await sm.start_reconstruction(
+                session_id,
+                voxel_resolution=voxel_resolution,
+                event_cb=cb,
+            )
+        except Exception as exc:
+            logger.exception("Background reconstruction task failed for session=%s", session_id)
+            err_msg = f"Background reconstruction failed: {exc}"
+            fail_prog = ProgressInfo(stage="FAILED", progress=0, message=err_msg)
+            snap = db.update_session_fields(
+                session_id,
+                state=SessionState.FAILED,
+                error=err_msg,
+                progress=fail_prog,
+            )
+            await ws_manager.broadcast(session_id, "progress", fail_prog.model_dump())
+            await ws_manager.broadcast(session_id, "session_update", snap.model_dump())
+            return snap
+        finally:
+            running_reconstruct_tasks.pop(session_id, None)
+
+    def _schedule_reconstruction_if_needed(
+        session_id: str,
+        snap: SessionSnapshot,
+        voxel_resolution: Optional[int] = None,
+    ) -> Optional[asyncio.Task[SessionSnapshot]]:
+        if snap.state != SessionState.CORE_3D_ENGINE:
+            return None
+        existing = running_reconstruct_tasks.get(session_id)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(_run_reconstruct_guarded(session_id, voxel_resolution=voxel_resolution))
+        running_reconstruct_tasks[session_id] = task
+        return task
+
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
         return {
@@ -224,7 +278,9 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/sessions/{session_id}/coverage-check", response_model=SessionSnapshot)
     async def coverage_check(session_id: str) -> SessionSnapshot:
         try:
-            return await sm.run_coverage_check(session_id, event_cb=_event_cb(session_id))
+            snap = await sm.run_coverage_check(session_id, event_cb=_event_cb(session_id))
+            _schedule_reconstruction_if_needed(session_id, snap)
+            return snap
         except Exception as exc:
             _raise_http(exc)
             raise
@@ -232,11 +288,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/sessions/{session_id}/ai-consent", response_model=SessionSnapshot)
     async def ai_consent(session_id: str, req: AIConsentRequest) -> SessionSnapshot:
         try:
-            return await sm.respond_ai_consent(
+            snap = await sm.respond_ai_consent(
                 session_id,
                 req.decision,
                 event_cb=_event_cb(session_id),
             )
+            _schedule_reconstruction_if_needed(session_id, snap)
+            return snap
         except Exception as exc:
             _raise_http(exc)
             raise
@@ -244,12 +302,14 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     @app.post("/api/sessions/{session_id}/review/{view_name}", response_model=SessionSnapshot)
     async def review_view(session_id: str, view_name: str, req: ReviewViewRequest) -> SessionSnapshot:
         try:
-            return await sm.review_ai_view(
+            snap = await sm.review_ai_view(
                 session_id,
                 view_name,
                 req.action,
                 event_cb=_event_cb(session_id),
             )
+            _schedule_reconstruction_if_needed(session_id, snap)
+            return snap
         except Exception as exc:
             _raise_http(exc)
             raise
@@ -260,12 +320,13 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         req: Optional[ReconstructRequest] = None,
     ) -> SessionSnapshot:
         try:
+            existing = running_reconstruct_tasks.get(session_id)
+            if existing is not None and not existing.done():
+                return await existing
             voxel_res = req.voxel_resolution if req is not None else None
-            return await sm.start_reconstruction(
-                session_id,
-                voxel_resolution=voxel_res,
-                event_cb=_event_cb(session_id),
-            )
+            task = asyncio.create_task(_run_reconstruct_guarded(session_id, voxel_resolution=voxel_res))
+            running_reconstruct_tasks[session_id] = task
+            return await task
         except Exception as exc:
             _raise_http(exc)
             raise
@@ -318,7 +379,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     if action == "ping":
                         await ws.send_json({"type": "pong", "data": {}})
                     elif action in {"consent_ai", "skip_ai_reconstruct"}:
-                        await sm.respond_ai_consent(session_id, action, event_cb=cb)
+                        snap_next = await sm.respond_ai_consent(session_id, action, event_cb=cb)
+                        _schedule_reconstruction_if_needed(session_id, snap_next)
                     elif action == "set_mode":
                         mode = IntakeMode(payload["intake_mode"])
                         await sm.set_intake_mode(
@@ -330,17 +392,23 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
                     elif action == "skip_slot":
                         await sm.skip_slot(session_id, str(payload["view_name"]), event_cb=cb)
                     elif action == "approve_view":
-                        await sm.review_ai_view(session_id, str(payload["view_name"]), "approve", event_cb=cb)
+                        snap_next = await sm.review_ai_view(session_id, str(payload["view_name"]), "approve", event_cb=cb)
+                        _schedule_reconstruction_if_needed(session_id, snap_next)
                     elif action == "regenerate_view":
                         await sm.review_ai_view(session_id, str(payload["view_name"]), "regenerate", event_cb=cb)
                     elif action == "coverage_check":
-                        await sm.run_coverage_check(session_id, event_cb=cb)
+                        snap_next = await sm.run_coverage_check(session_id, event_cb=cb)
+                        _schedule_reconstruction_if_needed(session_id, snap_next)
                     elif action == "start_reconstruct":
-                        await sm.start_reconstruction(
-                            session_id,
-                            voxel_resolution=payload.get("voxel_resolution"),
-                            event_cb=cb,
-                        )
+                        existing = running_reconstruct_tasks.get(session_id)
+                        if existing is None or existing.done():
+                            task = asyncio.create_task(
+                                _run_reconstruct_guarded(
+                                    session_id,
+                                    voxel_resolution=payload.get("voxel_resolution"),
+                                )
+                            )
+                            running_reconstruct_tasks[session_id] = task
                     elif action == "cancel_reconstruct":
                         await sm.cancel_reconstruction(session_id)
                     elif action == "chat":
