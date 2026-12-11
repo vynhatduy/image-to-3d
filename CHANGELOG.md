@@ -7,6 +7,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2 / Task 2.3 (`feat/phase2-mesh-fusion`)**:
+  - Implemented `core_cpp/src/mesh_fusion.hpp/cpp` via TDD (Red -> Green):
+    - TSDF Volumetric Fusion combining Visual Hull SDF with `Z_macro` (ONNX Depth) and `Z_micro` (Tri-Pass Grid).
+    - Watertight Surface Nets indexed mesh extraction on CPU with OpenMP.
+    - Selective Laplacian Smoothing strictly locking vertices observed by real views and smoothing only unobserved/missing-view regions.
+    - Camera Vertex-Color Projection from real views + binary glTF 2.0 (`.glb` via `tinygltf`) and Wavefront `.obj` export.
+  - Verified 22/22 GoogleTest cases passing (including `.glb` binary magic/version/length verification and strict vertex-lock test).
 - **Phase 2 / Task 2.2 (`feat/phase2-visual-hull`)**:
   - Implemented `core_cpp/src/visual_hull.hpp/cpp` via TDD (Red -> Green):
     - Canonical camera basis for 5 core + 3 optional views (`front`, `right`, `back`, `left`, `top`, `front_right`, `front_left`, `bottom`).
