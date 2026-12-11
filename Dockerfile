@@ -1,21 +1,24 @@
 # ==============================================================================
 # Multi-stage Dockerfile for Local-First 2D-to-3D Reconstructor (CPU-Only First)
-# Stage 1: cpp-builder  - Compile C++20 Core (/usr/local/bin/core3d_worker) & tests
+# Stage 1: cpp-builder  - Pre-built ONNX Runtime + tinygltf + C++20 Core build
 # Stage 2: cpp-tester   - Run GoogleTest (CTest) & Python E2E smoke tests
 # Stage 3: runtime      - Lightweight single-container runtime on port 8000
-# (Frontend Node build stage & FastAPI backend will be wired in Phases 3-5)
 # ==============================================================================
 
 FROM ubuntu:24.04 AS cpp-builder
 
 ENV DEBIAN_FRONTEND=noninteractive
 ENV OMP_NUM_THREADS=4
+ARG ONNXRUNTIME_VERSION=1.20.1
+ARG TINYGLTF_VERSION=v2.9.3
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     ninja-build \
     pkg-config \
+    curl \
+    ca-certificates \
     libopencv-dev \
     libeigen3-dev \
     nlohmann-json3-dev \
@@ -26,6 +29,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-opencv \
     && rm -rf /var/lib/apt/lists/*
 
+# Install pre-built ONNX Runtime C++ (Linux x86_64 CPU) — NO source build!
+RUN curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz" \
+        -o /tmp/onnxruntime.tgz \
+    && mkdir -p /usr/local/onnxruntime \
+    && tar -xzf /tmp/onnxruntime.tgz --strip-components=1 -C /usr/local/onnxruntime \
+    && rm -f /tmp/onnxruntime.tgz \
+    && cp -a /usr/local/onnxruntime/lib/libonnxruntime.so* /usr/local/lib/ \
+    && ldconfig
+
+# Install header-only tinygltf for binary glTF 2.0 (.glb) export
+RUN curl -fsSL "https://raw.githubusercontent.com/syoyo/tinygltf/${TINYGLTF_VERSION}/tiny_gltf.h" \
+        -o /usr/local/include/tiny_gltf.h
+
 WORKDIR /src
 COPY core_cpp/ /src/core_cpp/
 
@@ -33,6 +49,7 @@ RUN cmake -S /src/core_cpp -B /build/core_cpp \
         -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_TESTING=ON \
+        -DONNXRUNTIME_ROOT=/usr/local/onnxruntime \
     && cmake --build /build/core_cpp --parallel \
     && cmake --install /build/core_cpp --prefix /usr/local
 
@@ -70,6 +87,8 @@ WORKDIR /app
 RUN mkdir -p /app/workspace /app/models
 
 COPY --from=cpp-builder /usr/local/bin/core3d_worker /usr/local/bin/core3d_worker
+COPY --from=cpp-builder /usr/local/onnxruntime/lib/libonnxruntime.so* /usr/local/lib/
+RUN ldconfig
 
 EXPOSE 8000
 
