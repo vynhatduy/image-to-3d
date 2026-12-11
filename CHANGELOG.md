@@ -7,6 +7,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2 / Task 2.4 (`feat/phase2-reconstruct-cli-e2e`)**:
+  - Wired `--mode reconstruct` into `core_cpp/src/main.cpp` streaming JSON-lines stages (`PREPROCESS` -> `PASS_TRIPASS` -> `DEPTH_HULL` -> `VOLUMETRIC_FUSION` -> `EXPORTING` -> `COMPLETED`) with `SIGTERM` cancellation safety.
+  - Added `core_cpp/tests/run_e2e_reconstruct.py` E2E smoke test & CPU benchmark from 5 synthetic canonical views (`512x512`, `80³` voxel grid) -> verified valid `model.glb` (`781.5 KB`, 13,318 vertices, 26,632 triangles) and `model.obj` in **0.258s** wall time and **155.6 MB** peak RSS on CPU (`OMP_NUM_THREADS=4`).
+  - Verified 22/22 GoogleTest + Phase 1 E2E + Phase 2 E2E all passing inside Docker.
 - **Phase 2 / Task 2.3 (`feat/phase2-mesh-fusion`)**:
   - Implemented `core_cpp/src/mesh_fusion.hpp/cpp` via TDD (Red -> Green):
     - TSDF Volumetric Fusion combining Visual Hull SDF with `Z_macro` (ONNX Depth) and `Z_micro` (Tri-Pass Grid).
