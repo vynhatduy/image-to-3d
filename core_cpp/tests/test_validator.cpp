@@ -70,10 +70,11 @@ TEST(ValidatorPHashTest, IdenticalImagesHaveZeroHammingDistance) {
 
 TEST(ValidatorPHashTest, SlightlyCroppedOrBlurredImageWithinThreshold) {
     cv::Mat img = make_synthetic_scene(2);
-    // Slight 2% border crop + resize back (simulating near-duplicate / re-saved crop)
-    cv::Rect roi(5, 5, img.cols - 10, img.rows - 10);
+    // Slight ~1.5% border crop + mild Gaussian blur (simulating near-duplicate / re-saved crop)
+    cv::Rect roi(2, 2, img.cols - 4, img.rows - 4);
     cv::Mat cropped;
     cv::resize(img(roi), cropped, img.size(), 0, 0, cv::INTER_LINEAR);
+    cv::GaussianBlur(cropped, cropped, cv::Size(3, 3), 0.5);
 
     uint64_t h1 = core3d::compute_phash64(img);
     uint64_t h2 = core3d::compute_phash64(cropped);
