@@ -7,6 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Phase 2 / Task 2.1 (`feat/phase2-onnx-runtime`)**:
+  - Added `scripts/download_models.sh` to download lightweight CPU-friendly `.onnx` models (`u2netp.onnx`, `depth_anything_v2_vits.onnx`) into `./models/` (mounted volume, excluded from Docker image).
+  - Updated `Dockerfile` and `core_cpp/CMakeLists.txt` to integrate pre-built **ONNX Runtime C++ v1.20.1** (Linux x64) and header-only **tinygltf v2.9.3** (zero source compilation).
+  - Implemented `core_cpp/src/bg_remover.hpp/cpp` (ONNX Runtime `CUDA -> CPUExecutionProvider`, `IntraOpNumThreads` from `OMP_NUM_THREADS`, bounding box alignment, multi-view brightness equalization, CPU fallback) and `core_cpp/src/depth_estimator.hpp/cpp` (ONNX Depth + deterministic synthetic macro-depth fallback) via TDD (Red -> Green).
+  - Verified 17/17 GoogleTest cases passing inside CPU-only Docker container.
 - **Phase 1 / Task 1.4 (`feat/phase1-core-cli-e2e`)**:
   - Implemented `core_cpp/src/main.cpp` standalone worker binary (`/usr/local/bin/core3d_worker`) via TDD (Red -> Green):
     - Supports `--mode validate`, `--mode tripass`, `--config <json>`, and `--help`.
