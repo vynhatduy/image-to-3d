@@ -1,8 +1,13 @@
+#include "bg_remover.hpp"
+#include "depth_estimator.hpp"
+#include "mesh_fusion.hpp"
 #include "tri_pass_grid.hpp"
 #include "validator.hpp"
+#include "visual_hull.hpp"
 
 #include <atomic>
 #include <csignal>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <mutex>
@@ -39,11 +44,30 @@ void print_usage() {
     std::cout
         << "core3d_worker - Local-First 2D-to-3D Core C++20 Worker (CPU-Only First)\n"
         << "Usage:\n"
-        << "  core3d_worker --mode <validate|tripass> --config <path/to/config.json>\n"
+        << "  core3d_worker --mode <validate|tripass|reconstruct> --config <path/to/config.json>\n"
         << "Options:\n"
-        << "  --mode <name>     Execution mode: validate | tripass\n"
+        << "  --mode <name>     Execution mode: validate | tripass | reconstruct\n"
         << "  --config <path>   Path to JSON configuration file\n"
         << "  --help, -h        Show this help message\n";
+}
+
+int emit_cancelled(const std::string& mode) {
+    emit_json_line({
+        {"type", "result"},
+        {"status", "cancelled"},
+        {"mode", mode}
+    });
+    return 143;
+}
+
+int emit_error(const std::string& mode, const std::string& msg) {
+    emit_json_line({
+        {"type", "result"},
+        {"status", "error"},
+        {"mode", mode},
+        {"error", msg}
+    });
+    return 1;
 }
 
 int run_validate_mode(const nlohmann::json& cfg_json) {
@@ -58,17 +82,11 @@ int run_validate_mode(const nlohmann::json& cfg_json) {
         cfg.required_core_views = cfg_json["required_core_views"].get<std::vector<std::string>>();
     }
 
-    std::vector<core3d::ViewInput> inputs;
     if (!cfg_json.contains("views") || !cfg_json["views"].is_array()) {
-        emit_json_line({
-            {"type", "result"},
-            {"status", "error"},
-            {"mode", "validate"},
-            {"error", "Config JSON missing 'views' array"}
-        });
-        return 1;
+        return emit_error("validate", "Config JSON missing 'views' array");
     }
 
+    std::vector<core3d::ViewInput> inputs;
     for (const auto& item : cfg_json["views"]) {
         core3d::ViewInput v;
         v.view_name = item.value("view_name", "");
@@ -113,13 +131,7 @@ int run_tripass_mode(const nlohmann::json& cfg_json) {
     }
 
     if (!cfg_json.contains("views") || !cfg_json["views"].is_array() || cfg_json["views"].empty()) {
-        emit_json_line({
-            {"type", "result"},
-            {"status", "error"},
-            {"mode", "tripass"},
-            {"error", "Config JSON missing non-empty 'views' array"}
-        });
-        return 1;
+        return emit_error("tripass", "Config JSON missing non-empty 'views' array");
     }
 
     const auto& views = cfg_json["views"];
@@ -181,6 +193,172 @@ int run_tripass_mode(const nlohmann::json& cfg_json) {
     return 0;
 }
 
+int run_reconstruct_mode(const nlohmann::json& cfg_json) {
+    namespace fs = std::filesystem;
+
+    if (!cfg_json.contains("views") || !cfg_json["views"].is_array() || cfg_json["views"].empty()) {
+        return emit_error("reconstruct", "Config JSON missing non-empty 'views' array");
+    }
+
+    const int grid_size = cfg_json.value("grid_size", 512);
+    const int voxel_res = cfg_json.value("voxel_resolution", 80);
+    const float voxel_size = cfg_json.value("voxel_size", 0.0f);
+    const std::string intermediate_dir = cfg_json.value("intermediate_dir", "");
+    const std::string output_glb_path = cfg_json.value("output_glb_path", "");
+    const std::string output_obj_path = cfg_json.value("output_obj_path", "");
+    const std::string models_dir = cfg_json.value("models_dir", "/app/models");
+
+    const std::string bg_model = cfg_json.value(
+        "bg_model_path",
+        (fs::path(models_dir) / "u2netp.onnx").string()
+    );
+    const std::string depth_model = cfg_json.value(
+        "depth_model_path",
+        (fs::path(models_dir) / "depth_anything_v2_vits.onnx").string()
+    );
+
+    const std::string provider = core3d::select_execution_provider();
+    const int omp_threads = core3d::resolve_omp_threads(4);
+
+    // Stage 1: PREPROCESS (BG Removal + Bounding Box Alignment + Brightness Equalization)
+    emit_progress("PREPROCESS", 5, "Removing backgrounds and aligning bounding boxes");
+
+    const auto& views_json = cfg_json["views"];
+    std::vector<std::string> view_names;
+    std::vector<cv::Mat> aligned_bgrs;
+    std::vector<cv::Mat> alpha_masks;
+    view_names.reserve(views_json.size());
+    aligned_bgrs.reserve(views_json.size());
+    alpha_masks.reserve(views_json.size());
+
+    core3d::BgRemoveConfig bg_cfg;
+    bg_cfg.model_path = bg_model;
+    bg_cfg.output_size = grid_size;
+    bg_cfg.allow_fallback = true;
+
+    for (const auto& item : views_json) {
+        if (g_cancelled.load(std::memory_order_relaxed)) {
+            return emit_cancelled("reconstruct");
+        }
+        const std::string vname = item.value("view_name", "");
+        const std::string fpath = item.value("file_path", "");
+        cv::Mat raw = cv::imread(fpath, cv::IMREAD_COLOR);
+        if (raw.empty()) {
+            return emit_error("reconstruct", "Failed to read input image: " + fpath);
+        }
+
+        auto bg_res = core3d::remove_background_and_align(raw, bg_cfg);
+        if (!bg_res.success) {
+            return emit_error("reconstruct", bg_res.error);
+        }
+
+        view_names.push_back(vname);
+        aligned_bgrs.push_back(std::move(bg_res.aligned_bgr));
+        alpha_masks.push_back(std::move(bg_res.alpha_mask));
+    }
+
+    core3d::equalize_view_brightness(aligned_bgrs, alpha_masks);
+    emit_progress("PREPROCESS", 20, "Completed background removal, bbox alignment, and brightness equalization");
+
+    // Stage 2: PASS_TRIPASS (512x512 OpenMP Tri-Pass Grid micro-detail extraction)
+    emit_progress("PASS_TRIPASS", 25, "Running Tri-Pass Grid micro-detail extraction");
+
+    std::vector<core3d::HullViewInput> hull_views;
+    hull_views.reserve(view_names.size());
+
+    core3d::TriPassConfig tp_cfg;
+    tp_cfg.grid_size = grid_size;
+    tp_cfg.intermediate_dir = intermediate_dir;
+
+    for (size_t i = 0; i < view_names.size(); ++i) {
+        if (g_cancelled.load(std::memory_order_relaxed)) {
+            return emit_cancelled("reconstruct");
+        }
+        auto tp_res = core3d::run_tri_pass_grid(
+            aligned_bgrs[i],
+            view_names[i],
+            tp_cfg,
+            nullptr,
+            &g_cancelled
+        );
+        if (tp_res.cancelled) {
+            return emit_cancelled("reconstruct");
+        }
+        if (!tp_res.success) {
+            return emit_error("reconstruct", tp_res.error);
+        }
+
+        core3d::HullViewInput hv;
+        hv.view_name = view_names[i];
+        hv.aligned_bgr = aligned_bgrs[i];
+        hv.alpha_mask = alpha_masks[i];
+        hv.z_micro = std::move(tp_res.z_micro);
+        hull_views.push_back(std::move(hv));
+    }
+    emit_progress("PASS_TRIPASS", 42, "Completed Tri-Pass Grid for all views");
+
+    // Stage 3: DEPTH_HULL (ONNX/Fallback Z_macro + 3D Visual Hull Ray-Carving)
+    emit_progress("DEPTH_HULL", 45, "Estimating macro depth and carving 3D Visual Hull");
+
+    core3d::DepthConfig depth_cfg;
+    depth_cfg.model_path = depth_model;
+    depth_cfg.output_size = grid_size;
+    depth_cfg.allow_fallback = true;
+
+    for (auto& hv : hull_views) {
+        if (g_cancelled.load(std::memory_order_relaxed)) {
+            return emit_cancelled("reconstruct");
+        }
+        auto d_res = core3d::estimate_macro_depth(hv.aligned_bgr, hv.alpha_mask, depth_cfg);
+        if (!d_res.success) {
+            return emit_error("reconstruct", d_res.error);
+        }
+        hv.z_macro = std::move(d_res.z_macro);
+    }
+
+    core3d::VisualHullConfig hull_cfg;
+    hull_cfg.grid_resolution = voxel_res;
+    hull_cfg.voxel_size = voxel_size;
+
+    auto hull = core3d::build_visual_hull(hull_views, hull_cfg, emit_progress, &g_cancelled);
+    if (hull.cancelled) {
+        return emit_cancelled("reconstruct");
+    }
+    if (!hull.success) {
+        return emit_error("reconstruct", hull.error);
+    }
+
+    // Stage 4 & 5: VOLUMETRIC_FUSION -> EXPORTING (.glb / .obj)
+    core3d::MeshFusionConfig fuse_cfg;
+    fuse_cfg.output_glb_path = output_glb_path;
+    fuse_cfg.output_obj_path = output_obj_path;
+
+    auto mesh_res = core3d::fuse_and_export_mesh(hull, hull_views, fuse_cfg, emit_progress, &g_cancelled);
+    if (mesh_res.cancelled) {
+        return emit_cancelled("reconstruct");
+    }
+    if (!mesh_res.success) {
+        return emit_error("reconstruct", mesh_res.error);
+    }
+
+    // Stage 6: COMPLETED
+    emit_progress("COMPLETED", 100, "3D reconstruction complete");
+
+    nlohmann::json data = core3d::to_json(mesh_res);
+    data["execution_provider"] = provider;
+    data["intra_op_threads"] = omp_threads;
+    data["voxel_resolution"] = hull.resolution;
+    data["extents"] = {hull.extents.x(), hull.extents.y(), hull.extents.z()};
+
+    emit_json_line({
+        {"type", "result"},
+        {"status", "ok"},
+        {"mode", "reconstruct"},
+        {"data", data}
+    });
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -214,26 +392,14 @@ int main(int argc, char** argv) {
 
     std::ifstream ifs(config_path);
     if (!ifs.is_open()) {
-        emit_json_line({
-            {"type", "result"},
-            {"status", "error"},
-            {"mode", mode},
-            {"error", "Cannot open config file: " + config_path}
-        });
-        return 1;
+        return emit_error(mode, "Cannot open config file: " + config_path);
     }
 
     nlohmann::json cfg_json;
     try {
         ifs >> cfg_json;
     } catch (const std::exception& ex) {
-        emit_json_line({
-            {"type", "result"},
-            {"status", "error"},
-            {"mode", mode},
-            {"error", std::string("Invalid JSON config: ") + ex.what()}
-        });
-        return 1;
+        return emit_error(mode, std::string("Invalid JSON config: ") + ex.what());
     }
 
     if (mode == "validate") {
@@ -242,12 +408,15 @@ int main(int argc, char** argv) {
     if (mode == "tripass") {
         return run_tripass_mode(cfg_json);
     }
+    if (mode == "reconstruct") {
+        return run_reconstruct_mode(cfg_json);
+    }
 
     emit_json_line({
         {"type", "result"},
         {"status", "error"},
         {"mode", mode},
-        {"error", "Unsupported mode: " + mode + " (expected 'validate' or 'tripass')"}
+        {"error", "Unsupported mode: " + mode + " (expected 'validate', 'tripass', or 'reconstruct')"}
     });
     return 2;
 }
