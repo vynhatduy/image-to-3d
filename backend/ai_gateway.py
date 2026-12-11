@@ -140,9 +140,11 @@ class MockAIGateway(AIGateway):
                 draw.rectangle((cx - 108, y, cx + 108, y + 11), fill=accent_col)
             draw.ellipse((cx - 42, cy - 42, cx + 42, cy + 42), fill=dark_col)
         elif pattern == "v_bars":
-            for x in range(cx - 108 + (seed_shift % 12), cx + 108, 28):
-                draw.rectangle((x, cy - 115, x + 11, cy + 115), fill=accent_col)
-            draw.polygon([(cx, cy - 60), (cx + 55, cy + 45), (cx - 55, cy + 45)], fill=dark_col)
+            # Distinct concentric arcs + asymmetric triangles (avoid 90-deg rotation symmetry with h_bars)
+            for idx, r in enumerate((118, 86, 54)):
+                col = accent_col if idx % 2 == 0 else dark_col
+                draw.pieslice((cx - r, cy - r, cx + r, cy + r), start=20 + seed_shift, end=230 + seed_shift, fill=col)
+            draw.polygon([(cx + 15, cy - 95), (cx + 105, cy - 15), (cx + 25, cy + 55)], fill=accent_col)
         elif pattern == "checker":
             step = 32
             for row, y in enumerate(range(cy - 112, cy + 112, step)):
